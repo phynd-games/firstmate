@@ -25,6 +25,35 @@ Wake, watcher, away-mode, and Relay-specific state mechanics remain with their n
 `AGENTS.md` retains the run-once and read-once operator rules, lock-refusal safety, installation consent, and direct-report recovery boundaries because those facts apply at every session start.
 Ordinary dead-direct-report recovery is owned by `stuck-crewmate-recovery`, while persistent-secondmate recovery is owned by `secondmate-provisioning`.
 
+## Memory gate (config/memory-gate)
+
+A fresh ship worker or scout is refused when this Mac is already short on memory.
+The check trips when macOS memory pressure is `warn` or `critical`, or when swap used is above the swap limit, which defaults to 20 GB.
+It reads two kernel values read-only, adds milliseconds to a start, and runs before any backlog transition, local copy, or endpoint exists, so a refused task stays queued.
+`--relaunch`, recovery relaunches, secondmate spawns, and scout promotion are never gated.
+On a reading failure or a non-macOS host the start proceeds with a one-line note on stderr.
+A refusal prints one plain paragraph naming the readings, the limit, and the override, then exactly one machine-readable line on stderr:
+
+```text
+FM_SPAWN_MEMORY_REFUSED: task=<id> swap_used_gb=<n> limit_gb=<n> pressure=<normal|warn|critical|unknown>
+```
+
+The process exits `75`, a code `bin/fm-spawn.sh` uses for nothing else, so a caller can detect the refusal from either the code or the line and surface it as it chooses.
+A batch spawn exits `75` when any pair was refused for memory.
+Pass `--skip-memory-check` to `bin/fm-spawn.sh` to start one worker anyway.
+
+The optional local, gitignored `config/memory-gate` file changes the check for this home.
+Each line is `key=value`; blank lines and `#` comments are ignored, and a malformed line is reported and ignored rather than disabling the check:
+
+- `enabled=off` switches the check off; `enabled=on` is the default.
+- `swap-limit-gb=<n>` sets the fixed swap limit in GB.
+- `swap-limit-ram-percent=<n>` is an opt-in alternative that sets the limit to that percentage of physical RAM (`hw.memsize`), for example `25` on a 64 GB machine gives 16 GB.
+  It is off by default, fixed GB remains the default, and when it is set it replaces `swap-limit-gb`.
+  If physical RAM cannot be read the fixed limit applies and a note says so.
+
+The file is per home and is not inherited by secondmate homes.
+`bin/fm-memory-gate.sh`'s header owns the exact signals, exit codes, and the `FM_MEMORY_GATE_TEST_*` readings that tests inject.
+
 ## Pi Calm preference (config/calm)
 
 The Pi Calm extension stores the captain's home-local presentation choice in gitignored `config/calm` under the effective Firstmate home, resolved from `FM_HOME`, then `FM_ROOT_OVERRIDE`, then the tracked code root derived from the extension path, or under `FM_CONFIG_OVERRIDE` when that test and specialized-setup override is present.

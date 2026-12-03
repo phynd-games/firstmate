@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a Herdr workspace, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--skip-memory-check]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--skip-memory-check]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -32,6 +32,16 @@
 #   refuses unless the endpoint's shell is sitting in the recorded
 #   worktree, and clears the previous harness's per-task wiring before arming
 #   the new incarnation.
+#   --skip-memory-check starts a fresh ship or scout worker even when the memory
+#   gate would refuse it. Before any lock, backlog transition, worktree, or
+#   endpoint exists, a fresh ship or scout spawn runs bin/fm-memory-gate.sh, which
+#   refuses with exit 75, a plain message, and one FM_SPAWN_MEMORY_REFUSED: line on
+#   stderr when swap used is above the limit or memory pressure is warn or
+#   critical; the task stays queued. --relaunch and --secondmate are never gated
+#   (the flag is accepted and ignored there). That script's header and
+#   docs/configuration.md "Memory gate" own the signals, the config/memory-gate
+#   setting, and the line format. A batch passes the flag to every pair and exits
+#   75 when any pair was refused for memory.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
 #   positional harness arg still works for back-compat.
 #   --model <name> and --effort <low|medium|high|xhigh|max> are concrete profile
@@ -320,6 +330,7 @@ MODE_SET=0
 YOLO_SET=0
 TRACEPARENT_SET=0
 RELAUNCH=0
+SKIP_MEMORY_CHECK=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -344,6 +355,7 @@ for a in "$@"; do
     --scout) KIND=scout; KIND_SET=1 ;;
     --secondmate) KIND=secondmate; KIND_SET=1 ;;
     --relaunch) RELAUNCH=1 ;;
+    --skip-memory-check) SKIP_MEMORY_CHECK=1 ;;
     --harness) want_value=harness ;;
     --harness=*) HARNESS_ARG=${a#--harness=}; HARNESS_SET=1 ;;
     --model) want_value=model ;;
@@ -1448,6 +1460,20 @@ spawn_herdr_presentation_order_lock_release() {
   fm_lock_release "$HERDR_PRESENTATION_ORDER_LOCK" || true
 }
 
+# Exit code bin/fm-memory-gate.sh uses for a memory refusal (that script owns it).
+MEMORY_GATE_REFUSED_EXIT=75
+
+# batch_failure_rc <pair-rc> <rc-so-far>: a batch exits non-zero when any pair
+# failed, and keeps the distinct memory-refusal code when any pair was refused
+# for memory so the caller can still detect it.
+batch_failure_rc() {
+  if [ "$1" -eq "$MEMORY_GATE_REFUSED_EXIT" ] || [ "$2" -eq "$MEMORY_GATE_REFUSED_EXIT" ]; then
+    echo "$MEMORY_GATE_REFUSED_EXIT"
+  else
+    echo 1
+  fi
+}
+
 # Batch dispatch (see header): when the first positional is an `id=repo` pair, treat every
 # positional as one and spawn each by re-execing this script in single-task mode. We use
 # the FM_ROOT path (not $0) so it works whatever cwd or relative path invoked us, and reuse
@@ -1476,6 +1502,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   # spanning several modes is two invocations rather than a silent mixed dispatch.
   [ "$MODE_SET" -eq 0 ] || shared_args+=(--mode "$MODE")
   [ "$YOLO_SET" -eq 0 ] || shared_args+=(--yolo "$YOLO")
+  [ "$SKIP_MEMORY_CHECK" -eq 0 ] || shared_args+=(--skip-memory-check)
   for pair in "${POS[@]}"; do
     case "$pair" in
       *=*) : ;;
@@ -1486,9 +1513,9 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
       rc=2
       continue
     elif [ "$KIND" = scout ]; then
-      if FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair%%=*}" "${pair#*=}" "${shared_args[@]+"${shared_args[@]}"}" --scout; then :; else echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2; rc=1; fi
+      if FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair%%=*}" "${pair#*=}" "${shared_args[@]+"${shared_args[@]}"}" --scout; then :; else pair_rc=$?; echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2; rc=$(batch_failure_rc "$pair_rc" "$rc"); fi
     else
-      if FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair%%=*}" "${pair#*=}" "${shared_args[@]+"${shared_args[@]}"}"; then :; else echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2; rc=1; fi
+      if FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair%%=*}" "${pair#*=}" "${shared_args[@]+"${shared_args[@]}"}"; then :; else pair_rc=$?; echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2; rc=$(batch_failure_rc "$pair_rc" "$rc"); fi
     fi
   done
   exit "$rc"
@@ -1515,6 +1542,17 @@ fi
 . "$SCRIPT_DIR/fm-lease-lib.sh"
 if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)"
+fi
+# Memory gate (bin/fm-memory-gate.sh owns the signals, the exit code, and the
+# machine-readable refusal line). Only a fresh ship or scout spawn is covered; a
+# relaunch and a secondmate spawn never are. It runs before every lock, backlog
+# transition, worktree, and endpoint so a refusal leaves the task queued.
+if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
+  memory_gate_args=(--task "$ID" --config "$CONFIG")
+  [ "$SKIP_MEMORY_CHECK" -eq 0 ] || memory_gate_args+=(--skip)
+  memory_gate_rc=0
+  "$SCRIPT_DIR/fm-memory-gate.sh" "${memory_gate_args[@]}" || memory_gate_rc=$?
+  [ "$memory_gate_rc" -eq 0 ] || exit "$memory_gate_rc"
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"

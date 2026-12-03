@@ -60,6 +60,7 @@ Missing status is not evidence of death; reconcile a quiet or failed attempt thr
 Spawn only through `bin/fm-spawn.sh` after the profile and backend checks in section 4.
 The spawn must resolve a genuine isolated task worktree distinct from the primary checkout; a failed isolation assertion stops the task.
 When the configured tasks-axi backlog gate applies, the spawn itself moves the work item to In flight and refuses rather than dispatching work this home has no item for, so recording the dispatch is never a separate step to remember; a manual-backend home retains the hand-editing contract in `docs/configuration.md`.
+A fresh ship or scout spawn also refuses, exit `75` with an `FM_SPAWN_MEMORY_REFUSED:` stderr line, while this Mac is short on memory, leaving the work item queued; surface the refusal rather than retrying, and `--skip-memory-check` overrides it for one start (contract: `docs/configuration.md` "Memory gate").
 After spawning, confirm the worker is processing the brief and handle any trust dialog through `harness-adapters`.
 A persistent secondmate is recorded in the secondmate registry and runtime state, never as a backlog work item.
 
