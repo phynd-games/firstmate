@@ -1,0 +1,62 @@
+## 1. Real readings on this Mac (no injection), timed
+sysctl: pressure_level=1 swap: total = 14336.00M  used = 12978.62M  free = 1357.38M  (encrypted)
+real 0.02
+user 0.00
+sys 0.00
+[exit 0]
+
+## 2. fm-spawn ship start refused (injected swap 21811 MB, pressure normal)
+$ sp FM_MEMORY_GATE_TEST_SWAP_USED_MB=21811 FM_MEMORY_GATE_TEST_PRESSURE=normal bin/fm-spawn.sh demo-a-k1 $HOME_TMP --harness codex --mode no-mistakes --yolo off
+Not starting a new worker: swap used is 21.3 GB (limit 20 GB), memory pressure is normal. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo-a-k1 swap_used_gb=21.3 limit_gb=20 pressure=normal
+[exit 75]
+
+state dir after refusal: []
+backlog after refusal (item still queued):
+# Backlog
+
+## Queued
+- demo-a-k1 - a queued item
+
+## 3. Scout refused on pressure=critical alone
+$ sp FM_MEMORY_GATE_TEST_SWAP_USED_MB=100 FM_MEMORY_GATE_TEST_PRESSURE=critical bin/fm-spawn.sh demo-a-k1 $HOME_TMP --scout --harness codex
+Not starting a new worker: swap used is 0.1 GB (limit 20 GB), memory pressure is critical. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo-a-k1 swap_used_gb=0.1 limit_gb=20 pressure=critical
+[exit 75]
+
+## 4. --skip-memory-check proceeds past the gate (then stops at backend selection since FM_BACKEND is empty in this sandbox)
+$ sp FM_MEMORY_GATE_TEST_SWAP_USED_MB=21811 FM_MEMORY_GATE_TEST_PRESSURE=critical bin/fm-spawn.sh demo-a-k1 $HOME_TMP --harness codex --mode no-mistakes --yolo off --skip-memory-check
+note: memory check skipped (--skip-memory-check)
+REFUSED: neither FM_BACKEND nor $HOME_TMP/config/backend declares no backend identity, but Herdr is the sole supported Firstmate runtime backend and no tmux, zellij, orca, cmux, auto-detected, or default fallback exists. Declare Herdr explicitly: write exactly 'herdr' as the first non-empty line of $HOME_TMP/config/backend (bin/fm-setup-phynd.sh writes it), or export FM_BACKEND=herdr for one launch, then prove the runtime with 'herdr status --json'.
+[exit 1]
+
+## 5. config/memory-gate swap-limit-gb=30 lifts the limit
+$ sp FM_MEMORY_GATE_TEST_SWAP_USED_MB=21811 FM_MEMORY_GATE_TEST_PRESSURE=normal bin/fm-spawn.sh demo-a-k1 $HOME_TMP --harness codex --mode no-mistakes --yolo off
+REFUSED: neither FM_BACKEND nor $HOME_TMP/config/backend declares no backend identity, but Herdr is the sole supported Firstmate runtime backend and no tmux, zellij, orca, cmux, auto-detected, or default fallback exists. Declare Herdr explicitly: write exactly 'herdr' as the first non-empty line of $HOME_TMP/config/backend (bin/fm-setup-phynd.sh writes it), or export FM_BACKEND=herdr for one launch, then prove the runtime with 'herdr status --json'.
+[exit 1]
+
+## 6. --relaunch is not gated (fails on its own precondition instead)
+$ sp FM_MEMORY_GATE_TEST_SWAP_USED_MB=99999 FM_MEMORY_GATE_TEST_PRESSURE=critical bin/fm-spawn.sh demo-a-k1 --relaunch
+error: --relaunch needs an existing task record; no $HOME_TMP/state/demo-a-k1.meta
+[exit 1]
+
+## 7. Batch: every pair refused, batch exits 75
+$ sp FM_MEMORY_GATE_TEST_SWAP_USED_MB=21811 FM_MEMORY_GATE_TEST_PRESSURE=warn bin/fm-spawn.sh demo-a-k1=$HOME_TMP demo-b-k2=$HOME_TMP --harness codex --mode no-mistakes --yolo off
+Not starting a new worker: swap used is 21.3 GB (limit 20 GB), memory pressure is warn. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo-a-k1 swap_used_gb=21.3 limit_gb=20 pressure=warn
+batch: FAILED to spawn demo-a-k1 ($HOME_TMP)
+Not starting a new worker: swap used is 21.3 GB (limit 20 GB), memory pressure is warn. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo-b-k2 swap_used_gb=21.3 limit_gb=20 pressure=warn
+batch: FAILED to spawn demo-b-k2 ($HOME_TMP)
+[exit 75]
+
+## 8. Non-macOS host fails open
+$ env FM_MEMORY_GATE_TEST_OS=Linux bin/fm-memory-gate.sh --task demo-a-k1
+note: memory check unavailable on Linux (macOS only); starting anyway
+[exit 0]
+
+## 9. Unreadable swap fails open
+$ env FM_MEMORY_GATE_TEST_OS=Darwin FM_MEMORY_GATE_TEST_SWAP_USED_MB=unreadable FM_MEMORY_GATE_TEST_PRESSURE=normal bin/fm-memory-gate.sh --task demo-a-k1
+note: memory check could not read swap usage; starting anyway
+[exit 0]
+
