@@ -234,6 +234,25 @@ test_spawn_skip_flag_and_local_setting() {
   pass "the skip flag and config/memory-gate override the gate through fm-spawn"
 }
 
+test_spawn_gate_failure_fails_open() {
+  local home
+  home=$(make_home gatefail)
+  printf 'swap-limit-gb=30\n' > "$home/config/memory-gate"
+  chmod 000 "$home/config/memory-gate"
+  if [ -r "$home/config/memory-gate" ]; then
+    chmod 600 "$home/config/memory-gate"
+    pass "skipped: config/memory-gate stays readable for this user"
+    return
+  fi
+  spawn_in "$home" memgate-a-k3 "$home" --harness codex --mode no-mistakes --yolo off
+  chmod 600 "$home/config/memory-gate"
+  [ "$rc" -ne "$REFUSED" ] || fail "a failing gate must not refuse: $out"
+  assert_contains "$out" 'note: memory check failed (exit ' "a failing gate should print one note"
+  assert_contains "$out" 'starting anyway' "a failing gate should say the spawn proceeds"
+  assert_not_contains "$out" 'FM_SPAWN_MEMORY_REFUSED' "a failing gate must not print the refusal line"
+  pass "a gate script failure other than a refusal lets the spawn proceed with one note"
+}
+
 test_relaunch_and_secondmate_are_never_gated() {
   local home
   home=$(make_home exempt)
@@ -280,6 +299,7 @@ test_real_readings_run_read_only_and_fast
 test_spawn_refuses_ship_and_scout_and_creates_nothing
 test_spawn_healthy_readings_are_not_gated
 test_spawn_skip_flag_and_local_setting
+test_spawn_gate_failure_fails_open
 test_relaunch_and_secondmate_are_never_gated
 test_batch_passes_skip_and_keeps_the_refusal_code
 test_help_documents_the_flag_the_line_and_the_code

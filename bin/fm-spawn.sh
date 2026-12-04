@@ -1552,7 +1552,11 @@ if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
   [ "$SKIP_MEMORY_CHECK" -eq 0 ] || memory_gate_args+=(--skip)
   memory_gate_rc=0
   "$SCRIPT_DIR/fm-memory-gate.sh" "${memory_gate_args[@]}" || memory_gate_rc=$?
-  [ "$memory_gate_rc" -eq 0 ] || exit "$memory_gate_rc"
+  if [ "$memory_gate_rc" -eq "$MEMORY_GATE_REFUSED_EXIT" ]; then
+    exit "$MEMORY_GATE_REFUSED_EXIT"
+  elif [ "$memory_gate_rc" -ne 0 ]; then
+    echo "note: memory check failed (exit $memory_gate_rc); starting anyway" >&2
+  fi
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"
