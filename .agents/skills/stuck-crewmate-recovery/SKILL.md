@@ -19,6 +19,7 @@ Interrupt, stop, and relaunch a worker through `bin/fm-control.sh <task-id> inte
 That plane covers workers running in this home; a remotely placed secondmate is refused by name and reconciled through `secondmate-provisioning` instead.
 Load `harness-adapters` before a resume command or a harness-specific skill invocation, and whenever the adapter's own quirks matter.
 The target window's harness is recorded as `harness=` in `state/<id>.meta`.
+A worker with a `state/<id>.memory-reclaim` marker was stopped on purpose to free memory and is not stuck; resume it through `memory-queue` rather than this playbook.
 
 ## Session-start reconciliation for a dead ordinary direct report
 

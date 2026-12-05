@@ -27,10 +27,11 @@ Ordinary dead-direct-report recovery is owned by `stuck-crewmate-recovery`, whil
 
 ## Memory gate (config/memory-gate)
 
-A fresh ship worker or scout is refused when this Mac is already short on memory.
-The check trips when macOS memory pressure is `warn` or `critical`, or when swap used is above the swap limit, which defaults to 20 GB.
-It reads two kernel values read-only, adds milliseconds to a start, and runs before any backlog transition, local copy, or endpoint exists, so a refused task stays queued.
-`--relaunch`, recovery relaunches, secondmate spawns, and scout promotion are never gated.
+A fresh ship worker or scout is refused when this Mac is already short on memory, and the refused request is queued so it starts on its own once memory recovers.
+[memory-queue.md](memory-queue.md) owns the policy and its reasoning; this section owns the settings.
+The check trips when macOS memory pressure is `warn` or `critical`, or when swap used is above the swap limit.
+It reads two kernel values read-only, adds milliseconds to a start, and runs before any backlog transition, local copy, or endpoint exists, so a refused task stays queued in the backlog.
+`--relaunch`, recovery relaunches, secondmate spawns, and scout promotion are never gated or queued.
 On a reading failure or a non-macOS host the start proceeds with a one-line note on stderr.
 A refusal prints one plain paragraph naming the readings, the limit, and the override, then exactly one machine-readable line on stderr:
 
@@ -38,21 +39,65 @@ A refusal prints one plain paragraph naming the readings, the limit, and the ove
 FM_SPAWN_MEMORY_REFUSED: task=<id> swap_used_gb=<n> limit_gb=<n> pressure=<normal|warn|critical|unknown>
 ```
 
-The process exits `75`, a code `bin/fm-spawn.sh` uses for nothing else, so a caller can detect the refusal from either the code or the line and surface it as it chooses.
-A batch spawn exits `75` when any pair was refused for memory.
-Pass `--skip-memory-check` to `bin/fm-spawn.sh` to start one worker anyway.
+It is followed by one line saying what became of the request: `FM_SPAWN_MEMORY_QUEUED:` when it was recorded in the waiting-on-memory queue, `FM_SPAWN_MEMORY_NOT_QUEUED:` when the queue is switched off, or `FM_SPAWN_MEMORY_QUEUE_FAILED:` when it could not be recorded.
+A start that passes the check while other requests are still waiting is queued behind them, with the `FM_SPAWN_MEMORY_QUEUED:` line and no refusal line.
+`bin/fm-memory-queue.sh`'s header owns those lines and the queue's commands.
 
-The optional local, gitignored `config/memory-gate` file changes the check for this home.
-Each line is `key=value`; blank lines and `#` comments are ignored, and a malformed line is reported and ignored rather than disabling the check:
+The process exits `75` in every one of those cases, a code `bin/fm-spawn.sh` uses for nothing else, so a caller can detect a start that did not happen from either the code or the lines.
+A batch spawn exits `75` when any pair was refused or queued, and each pair is queued as its own request.
+Pass `--skip-memory-check` to `bin/fm-spawn.sh` to start one worker anyway, regardless of the readings and of the queue.
 
-- `enabled=off` switches the check off; `enabled=on` is the default.
-- `swap-limit-gb=<n>` sets the fixed swap limit in GB.
-- `swap-limit-ram-percent=<n>` is an opt-in alternative that sets the limit to that percentage of physical RAM (`hw.memsize`), for example `25` on a 64 GB machine gives 16 GB.
-  It is off by default, fixed GB remains the default, and when it is set it replaces `swap-limit-gb`.
-  If physical RAM cannot be read the fixed limit applies and a note says so.
+The optional local, gitignored `config/memory-gate` file changes the check and the queue.
+Each line is `key=value`; blank lines and `#` comments are ignored, and a malformed line is reported and ignored rather than disabling the check.
 
-The file is per home and is not inherited by secondmate homes.
-`bin/fm-memory-gate.sh`'s header owns the exact signals, exit codes, and the `FM_MEMORY_GATE_TEST_*` readings that tests inject.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `on` | `off` switches the check off: nothing is refused, queued, or held. |
+| `swap-limit-ram-percent` | `40` | The swap limit as a percentage of physical RAM (`hw.memsize`), any positive number. |
+| `swap-limit-gb` | none | A fixed swap limit in GB, any positive number, for a captain who prefers one figure to a percentage. |
+| `resume-percent` | `85` | The resume threshold as a percentage of the swap limit, 1 to 100: waiting work starts only at or below it. |
+| `queue` | `on` | `off` keeps the refusal but records nothing; requests already queued still start in their turn. |
+| `resume-dwell-secs` | `120` | How long the level must stay clear before waiting work starts. |
+| `dispatch-spacing-secs` | `90` | The minimum gap between two queued starts. |
+| `stuck-alert-secs` | `3600` | How long nothing may start before the captain is alerted, at least 1. |
+| `reclaim` | `on` | `off` never suggests or performs stopping an idle worker to free memory. |
+| `reclaim-after-secs` | `300` | How long work must have waited before idle workers are considered for stopping. |
+| `reclaim-batch` | `2` | The most workers one autonomous round stops, at least 1. |
+
+The swap limit resolves in this order: an explicit `swap-limit-ram-percent`, then an explicit `swap-limit-gb`, then the built-in 40 percent of physical RAM.
+The built-in limit never drops below 4 GB.
+When physical RAM cannot be read, an explicit `swap-limit-gb` applies if one is set and otherwise a fixed 20 GB applies, and a note says so.
+For example, the defaults give a 6.4 GB limit on a 16 GB machine, 19.2 GB on a 48 GB machine, and 51.2 GB on a 128 GB machine.
+
+The primary home's file is inherited by its secondmate homes, because every home on the machine shares one queue and one set of thresholds must decide for all of them.
+Which mode decides whether an idle worker is stopped automatically is owned by "Autonomous mode" below.
+`bin/fm-memory-gate.sh`'s header owns the exact signals, exit codes, the `--status` line, and the `FM_MEMORY_GATE_TEST_*` readings that tests inject.
+The queue itself lives outside any home, at `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/memory-queue` unless `FM_MEMORY_QUEUE_ROOT` names another directory.
+
+## Autonomous mode (config/autonomous-mode)
+
+Firstmate distinguishes the captain's working hours from the rest of the day.
+In working-hours mode a behavior that could act on its own suggests and asks instead; in autonomous mode it may act within its own standing authority.
+`bin/fm-autonomous-mode.sh` is the single owner of that answer, and any behavior that should differ between the two asks it rather than reading the clock itself.
+The mode grants no authority of its own: what a behavior may do in either mode is that behavior's own documented contract.
+Its only consumer today is the low-memory policy, which stops idle workers on its own only in autonomous mode ([memory-queue.md](memory-queue.md)).
+
+By default working hours are 08:30 to 17:00, Monday to Friday, in `America/Los_Angeles`, and every other time is autonomous.
+The start of the window is working hours and the end is autonomous, and the zone's own daylight-saving rules apply, so the window stays on the same wall-clock times all year.
+
+The optional local, gitignored `config/autonomous-mode` file changes it.
+Each line is `key=value`; blank lines and `#` comments are ignored, and a malformed line is reported and ignored so a typo never silently switches the mode.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `working-hours` | `08:30-17:00` | The window as `HH:MM-HH:MM` on a 24-hour clock, with the start before the end. |
+| `working-days` | `mon,tue,wed,thu,fri` | A comma-separated list of `mon` to `sun`, or `none` for no working days. |
+| `timezone` | `America/Los_Angeles` | An IANA zone name this machine has rules for. |
+| `mode` | `auto` | `autonomous` or `working-hours` pins the mode regardless of the clock; `auto` follows the window. |
+
+If the local time cannot be read, working-hours mode is reported, because asking is the careful answer.
+The primary home's file is inherited by its secondmate homes.
+`bin/fm-autonomous-mode.sh status` prints the current mode and the resolved settings; its header owns the output format and exit codes.
 
 ## Pi Calm preference (config/calm)
 
@@ -462,7 +507,7 @@ When a running home advances and its loaded instruction surface (`AGENTS.md`, `d
 If that send fails, bootstrap keeps an idempotent retry marker and emits `NUDGE_SECONDMATES:` with the failure reason.
 The same bootstrap run emits `SECONDMATE_LIVENESS:` only when a registered secondmate is skipped or its relaunch fails; already-live and successfully relaunched secondmates are handled silently.
 For a mid-session inherited local-material edit where tracked-file sync is not needed, run `bin/fm-config-push.sh`.
-It uses the same live secondmate discovery and propagation helper as bootstrap, prints each live home's `crew-dispatch.json`, `crew-harness`, `backlog-backend`, `backend`, `herdr-presentation-spaces`, `startup-memory-budget`, `trace-context`, and `data/captain-shared.md` result as `pushed`, `unchanged`, `skipped`, or `error`, and exits non-zero for real propagation errors or config-reread send failures.
+It uses the same live secondmate discovery and propagation helper as bootstrap, prints each live home's `crew-dispatch.json`, `crew-harness`, `backlog-backend`, `backend`, `herdr-presentation-spaces`, `herdr-supervisor`, `startup-memory-budget`, `autonomous-mode`, `memory-gate`, `trace-context`, and `data/captain-shared.md` result as `pushed`, `unchanged`, `skipped`, or `error`, and exits non-zero for real propagation errors or config-reread send failures.
 When an allowlisted config item changes for an already-running local home, it sends the literal-content reread pointer described in [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md); unchanged allowlisted config sends no pointer unless a previous delivery is pending.
 A changed remote home instead receives one durably recorded marked re-read instruction after the allowlisted bytes have transferred because primary-local generation paths are not meaningful on another host.
 The locked bootstrap inheritance pass uses the same placement-specific behavior; see `secondmate-provisioning` for the single contract owner.

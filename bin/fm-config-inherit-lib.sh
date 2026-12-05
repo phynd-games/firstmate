@@ -16,6 +16,11 @@
 # propagates the same way, so a secondmate whose harness never loaded a watcher
 # continuity owner gets the primary's Herdr-hosted fallback preference rather
 # than silently running unsupervised (docs/herdr-supervisor.md). Primary
+# config/autonomous-mode and config/memory-gate propagate the same way, because
+# every home on a machine shares one waiting-on-memory queue
+# (bin/fm-memory-queue.sh): one working-hours window and one set of memory
+# thresholds must decide when queued work starts and when an idle worker may be
+# stopped, whichever home the work belongs to. Primary
 # config/trace-context is copied at the launch convergence point as part of the
 # default-off W3C trace-context setup, while live convergence leaves it unchanged.
 # The primary passes its frozen home-session decision into a newly launched
@@ -68,7 +73,7 @@ FM_SHARED_CAPTAIN_MODE="444"
 # The declared inheritable set (space-separated, config-dir-relative item paths).
 # Extend here to inherit more of the primary's local config; override via the
 # environment only in tests. Items must not contain whitespace.
-FM_INHERITABLE_CONFIG="${FM_INHERITABLE_CONFIG:-crew-dispatch.json crew-harness backlog-backend backend herdr-presentation-spaces herdr-supervisor startup-memory-budget trace-context}"
+FM_INHERITABLE_CONFIG="${FM_INHERITABLE_CONFIG:-crew-dispatch.json crew-harness backlog-backend backend herdr-presentation-spaces herdr-supervisor startup-memory-budget autonomous-mode memory-gate trace-context}"
 
 # Items whose value is a home-SESSION enablement decision rather than durable
 # local configuration. They are inherited at the launch convergence point, where

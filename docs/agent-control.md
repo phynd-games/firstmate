@@ -35,6 +35,8 @@ A recorded `harness=` is not always an exact adapter name: a task launched from 
 | `relaunch` | Replace the running agent with a new one in the same endpoint and worktree, on the exact recorded adapter or an explicitly chosen harness, model, and effort. | The new agent is alive on the recorded endpoint, and the durable record names the harness that is actually running. |
 
 An exit that delivers lifecycle input but cannot prove the agent stopped fails with `exit=unconfirmed`, reports the observed agent state and any interrupt cancellation claim, and never claims that nothing changed.
+`exit --if-idle` stops the agent only when its activity reads exactly idle: a busy or unreadable agent is refused with exit code 3 and receives no interrupt and no input, and `--dry-run` answers the same question without stopping anything.
+It exists for callers that may never disturb work in progress, and its one caller today is the low-memory policy ([memory-queue.md](memory-queue.md)).
 Interrupt never rewrites busy state as proof of its own success.
 Claude exposes no lifecycle acknowledgement for a manual interrupt, so delivery succeeds with `cancel=unconfirmed` and its adapter-owned busy state remains as observed.
 muse's session log records `terminal=cancelled` for the interrupted run, so the control plane reports `cancel=confirmed` only after observing that exact acknowledgement.
@@ -120,3 +122,4 @@ The empirical basis for each adapter's value is the `harness-adapters` skill's v
 
 - `tests/fm-control.test.sh` - the control contract for every verified harness, exact-id scoping, the closed verb list, the busy, idle, dead, and idempotent lifecycle cases, and marker non-regression, all against a stubbed session provider.
 - `tests/fm-control-relaunch.test.sh` - the relaunch transaction: identity preservation, harness switching, the progress note, checkpoint refusals, and rollback after a failed launch.
+- `tests/fm-control-if-idle.test.sh` - the idle-only stop: an idle agent stopped with everything kept, a busy or unreadable agent refused with nothing sent, the dry run, and a stopped worker resuming through relaunch.
