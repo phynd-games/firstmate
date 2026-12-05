@@ -564,7 +564,13 @@ do_exit() {
     fi
   fi
   # A busy agent is interrupted first before the exit command is submitted.
-  case "$(busy_verdict)" in
+  # --if-idle already holds its idle reading and never interrupts.
+  if [ "$IF_IDLE" = 1 ]; then
+    activity=idle
+  else
+    activity=$(busy_verdict)
+  fi
+  case "$activity" in
     busy*)
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)

@@ -68,8 +68,11 @@ esac
 activity=idle
 [ ! -f "$STUB/activity.$id" ] || activity=$(cat "$STUB/activity.$id")
 case "$activity:$*" in
-  idle:*--dry-run|idle-then-busy:*--dry-run) printf 'would-stop %s harness=claude worktree=x\n' "$id" ;;
+  idle:*--dry-run|idle-then-busy:*--dry-run|idle-with-note:*--dry-run) printf 'would-stop %s harness=claude worktree=x\n' "$id" ;;
   idle:*) printf 'stopped %s harness=claude worktree=x\n' "$id" ;;
+  idle-with-note:*)
+    echo "note: the busy record was refreshed before the stop" >&2
+    printf 'stopped %s harness=claude worktree=x\n' "$id" ;;
   stopped:*) printf 'already-stopped %s harness=claude worktree=x\n' "$id" ;;
   busy:*|unknown:*|idle-then-busy:*)
     echo "refused: task $id is not idle (activity: $activity)" >&2
@@ -639,6 +642,32 @@ test_stuck_alert_respects_the_configured_period() {
   pass "the stuck alert period is configurable"
 }
 
+test_failed_request_does_not_keep_an_episode_open() {
+  local home
+  new_world failedepisode
+  home=$(new_home main)
+  enqueue "$home" 1000 alpha
+  q "$home" "$SHORT" 1010 ack-notice
+  q "$home" "$CLEAR" 1100 tick --now
+  q "$home" "$CLEAR" 1220 tick --now
+  echo 9 > "$STUB/spawn-rc"
+  q "$home" "$CLEAR" 1221 dispatch
+  expect_code 1 "$rc" "a start that failed for another reason should report failure"
+  echo 0 > "$STUB/spawn-rc"
+  q "$home" "$CLEAR" 1300 tick --now
+  enqueue "$home" 20000 beta
+  assert_contains "$out" 'notice=owed' "a request after the failed one opens a new episode and owes the message"
+  q "$home" "$SHORT" 20010 tick --now
+  [ "$(wake_count "$home" 'memory-queue stuck:')" = 0 ] \
+    || fail "a request that has only just arrived must not raise a stuck alert"
+  q "$home" "$SHORT" 23610 tick --now
+  [ "$(wake_count "$home" 'memory-queue stuck:')" = 1 ] \
+    || fail "the stuck hour counts from the new episode"
+  q "$home" "$CLEAR" 23620 list
+  assert_contains "$out" 'alpha  state=failed' "the failed request must stay in the queue"
+  pass "a request left failed does not hold a low-memory episode open"
+}
+
 # --- failed starts and deliberate removal --------------------------------------
 
 test_failed_start_is_kept_until_retried_or_dropped() {
@@ -928,6 +957,21 @@ test_worker_that_resumes_work_is_left_alone() {
   pass "a worker that starts working between the check and the stop is left alone"
 }
 
+test_stop_with_a_note_on_stderr_is_still_recorded() {
+  local home
+  new_world stopnote
+  home=$(new_home main)
+  add_worker "$home" noted
+  echo idle-with-note > "$STUB/activity.noted"
+  MODE_EPOCH=$AFTER_WORK_HOURS
+  q "$home" "$SHORT" real reclaim --apply
+  expect_code 0 "$rc" "autonomous reclaim should succeed"$'\n'"$out"
+  assert_contains "$out" 'stopped noted:' "a stop that also wrote a note should count as stopped"
+  assert_contains "$out" 'stopped=1' "the stop should be counted"
+  assert_present "$home/state/noted.memory-reclaim" "the stopped worker should be marked for the resume"
+  pass "a stop whose control call also wrote a note is still recorded as a stop"
+}
+
 test_autonomous_reclaim_stops_oldest_idle_first_and_keeps_everything() {
   local home now id wt
   new_world oldest
@@ -1085,6 +1129,7 @@ test_secondmate_defers_captain_messages_to_a_running_main_home
 test_stuck_alert_fires_once_per_stuck_episode
 test_stuck_alert_respects_the_configured_period
 test_failed_start_is_kept_until_retried_or_dropped
+test_failed_request_does_not_keep_an_episode_open
 test_drop_is_deliberate_and_logged
 test_home_without_supervision_does_not_block_others
 test_home_that_ignores_its_turn_does_not_block_others
@@ -1093,6 +1138,7 @@ test_watcher_surfaces_a_ready_request
 test_reclaim_lists_only_workers_that_are_safe_to_stop
 test_autonomous_reclaim_never_stops_busy_or_unpreserved_workers
 test_worker_that_resumes_work_is_left_alone
+test_stop_with_a_note_on_stderr_is_still_recorded
 test_autonomous_reclaim_stops_oldest_idle_first_and_keeps_everything
 test_working_hours_only_suggests
 test_reclaim_follows_the_working_hours_boundary

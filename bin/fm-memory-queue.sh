@@ -451,6 +451,17 @@ any_entries() {
   return 1
 }
 
+# any_active_entries: whether any entry is waiting or being started. A failed
+# entry stays queued but does not keep a low-memory episode open.
+any_active_entries() {
+  local f
+  for f in "$ENTRIES"/*.entry; do
+    [ -f "$f" ] || continue
+    case "$(kv_get "$f" state)" in failed) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+
 # --- episode ----------------------------------------------------------------
 
 episode_ensure() {  # <now>
@@ -539,6 +550,9 @@ cmd_enqueue() {
   queue_lock 300 || echo "note: the memory queue lock was busy; recording the request without it" >&2
   t=$(now)
   file=$(entry_path "$HOME_KEY" "$task")
+  if [ "$LOCK_HELD" -eq 1 ] && ! any_active_entries; then
+    episode_close
+  fi
   tmp=$(mktemp "${file%.entry}.argv.XXXXXX") || die "the request for $task could not be recorded in $ENTRIES"
   printf '%s\0' "$@" > "$tmp" || { rm -f "$tmp"; die "the request for $task could not be recorded in $ENTRIES"; }
   mv -f "$tmp" "${file%.entry}.argv" || { rm -f "$tmp"; die "the request for $task could not be recorded in $ENTRIES"; }
@@ -761,7 +775,11 @@ cmd_tick() {
     episode_close
     return 0
   fi
-  episode_ensure "$t"
+  if any_active_entries; then
+    episode_ensure "$t"
+  else
+    episode_close
+  fi
   episode_id=$(kv_get "$EPISODE" id)
   waiting=$(count_waiting)
 
@@ -863,7 +881,7 @@ cmd_dispatch() {
   read_status
   queue_lock 100 || die "the memory queue lock is busy; try again"
   reconcile
-  if ! any_entries; then
+  if ! any_active_entries; then
     episode_close
     queue_unlock
     echo "FM_MEMORY_QUEUE_DISPATCH: result=none reason=nothing-is-waiting remaining=0"
@@ -944,7 +962,7 @@ EOF
   fi
   update_mirror
   remaining=$(count_waiting)
-  any_entries || episode_close
+  any_active_entries || episode_close
   queue_unlock
 
   if [ "$rc" -eq 0 ]; then
@@ -1076,7 +1094,7 @@ cmd_drop() {
   remove_entry "$file"
   log_event dropped "$id" "$reason"
   update_mirror
-  any_entries || episode_close
+  any_active_entries || episode_close
   queue_unlock
   echo "Dropped $id from the memory queue: $reason"
 }
@@ -1151,7 +1169,7 @@ classify_worker() {
 }
 
 cmd_reclaim() {
-  local apply=0 approved=0 t meta id kind verdict detail keys age mode stopped=0 limit n=0 out rc
+  local apply=0 approved=0 t meta id kind verdict detail keys age mode stopped=0 limit n=0 out rc err errf
   local wanted=() eligible=() line found
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1227,7 +1245,10 @@ EOF
       continue
     fi
     rc=0
-    out=$("$CONTROL_CMD" "$id" exit --if-idle 2>&1) || rc=$?
+    errf=$(mktemp "${TMPDIR:-/tmp}/fm-memory-reclaim.XXXXXX") || errf=/dev/null
+    out=$("$CONTROL_CMD" "$id" exit --if-idle 2>"$errf") || rc=$?
+    err=$(cat "$errf" 2>/dev/null || true)
+    [ "$errf" = /dev/null ] || rm -f "$errf"
     case "$rc:$out" in
       0:stopped*)
         kv_set "$STATE/$id.memory-reclaim" schema fm-memory-reclaim.v1 id "$id" stopped "$(now)" \
@@ -1238,7 +1259,7 @@ EOF
         ;;
       0:already-stopped*) printf 'skip %s: its agent had already stopped\n' "$id" ;;
       3:*) printf 'skip %s: it started working again, so it was left alone\n' "$id" ;;
-      *) printf 'skip %s: it could not be stopped safely (%s)\n' "$id" "$(clean "$out")" ;;
+      *) printf 'skip %s: it could not be stopped safely (%s)\n' "$id" "$(clean "${out:+$out }$err")" ;;
     esac
   done <<EOF
 $(printf '%s\n' "${eligible[@]}" | sort -r)
