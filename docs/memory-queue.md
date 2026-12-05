@@ -116,7 +116,8 @@ It also grants nothing else; merges, findings, and destructive actions keep thei
 ## What the captain hears
 
 - **Once per low-memory episode**: that work is waiting for memory and will start on its own.
-  An episode runs from the first request queued until the queue is empty, across all homes, so ten refused starts produce one message.
+  An episode runs from the first request queued until no request is waiting or starting, across all homes, so ten refused starts produce one message.
+  A request held as failed does not keep an episode open.
 - **Once per stuck episode**: that nothing has started for an hour (configurable).
   The clock restarts whenever a request starts, so a queue that is draining slowly is not reported as stuck.
 - **During working hours only**: one question naming the idle workers that could be stopped.
