@@ -20,6 +20,7 @@ Handle actionable wakes as follows:
 1. For `signal:`, read the listed event lines first, then reconcile current state only where action depends on it.
 2. For `stale:`, inspect the recorded endpoint and load `stuck-crewmate-recovery` for a stopped, looping, confused, unresponsive, or validation-loop-limited worker; a deep-inspection reason also requires current-state and validation-log inspection, and a validation-loop limit reason is deterministic recovery input, never routine progress to re-absorb.
 3. For `check:`, act on the named poll result, including merges, Relay events, process-to-event source results, and captain inbox notes; a handled inbox note is also acknowledged with `bin/fm-inbox.sh drain --ack <id>`, or it stays counted as still waiting for firstmate.
+   A `check: memory-queue ...` wake comes from the waiting-on-memory queue; load `memory-queue` and follow its procedure for the named event.
 4. For `heartbeat:`, review the whole fleet from the structured fleet view, reconcile suspicious tasks and PR state, update the backlog, and never report an unchanged fleet as progress.
 
 ## Repeated no-progress symptoms

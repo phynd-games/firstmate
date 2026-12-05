@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Refuse to start a NEW worker while this Mac is already short on memory.
+# Refuse to start a NEW worker while this Mac is already short on memory, and
+# report the current memory level to the memory queue.
 # Usage: fm-memory-gate.sh --task <id> [--config <dir>] [--skip]
-#   Called by bin/fm-spawn.sh for fresh ship and scout spawns only, before any
-#   backlog transition, worktree, lock, or endpoint exists. --relaunch, recovery
-#   relaunch, secondmate spawns, and scout promotion never call it.
+#        fm-memory-gate.sh --status [--config <dir>]
+#   The --task form is called by bin/fm-spawn.sh for fresh ship and scout spawns
+#   only, before any backlog transition, worktree, lock, or endpoint exists.
+#   --relaunch, recovery relaunch, secondmate spawns, and scout promotion never
+#   call it.
+#   The --status form is called by bin/fm-memory-queue.sh. It applies the same
+#   readings and the same limit, never refuses, and prints one line (below).
 #   Read-only: it reads two kernel readings and never changes a setting or kills
 #   anything. It takes a few milliseconds.
 #
@@ -12,14 +17,20 @@
 #     enum (1 normal, 2 warn, 4 critical). warn and critical trip.
 #   - swap used: sysctl vm.swapusage, compared with the swap limit below.
 #
-# Swap limit: 20 GB by default. The local, gitignored config/memory-gate file
-#   may change it or switch the check off; docs/configuration.md "Memory gate"
-#   owns the file format and the opt-in RAM-scaled limit.
+# Swap limit: 40 percent of physical RAM by default (hw.memsize), never below
+#   4 GB, and a fixed 20 GB when physical RAM cannot be read. The local,
+#   gitignored config/memory-gate file may change it or switch the check off;
+#   docs/configuration.md "Memory gate" owns the file format, every key, and
+#   the defaults.
+#
+# Resume threshold: a percentage of the swap limit (85 by default). Waiting
+#   work resumes only at or below it with normal pressure, so a reading that
+#   hovers at the limit does not start and refuse workers in turn.
 #
 # Exit codes:
 #   0   start may proceed (healthy, skipped, switched off, non-macOS, or a
 #       reading could not be taken - each non-healthy proceed prints one note
-#       line on stderr)
+#       line on stderr); --status always exits 0
 #   75  refused: the readings trip the gate (FM_MEMORY_GATE_REFUSED_EXIT)
 #   2   usage error
 #
@@ -28,6 +39,17 @@
 #   FM_SPAWN_MEMORY_REFUSED: task=<id> swap_used_gb=<n> limit_gb=<n> pressure=<normal|warn|critical|unknown>
 # swap_used_gb is "unknown" when the swap reading could not be taken. Both
 # gigabyte figures use one decimal place, or none for a whole number of GB.
+#
+# --status prints exactly one line on stdout and nothing on stderr:
+#   FM_MEMORY_STATUS: level=<clear|tight|refuse|off|unavailable> swap_used_gb=<n|unknown> limit_gb=<n> resume_gb=<n> pressure=<normal|warn|critical|unknown> queue=<on|off> dwell_secs=<n> spacing_secs=<n> stuck_secs=<n> reclaim=<on|off> reclaim_after_secs=<n> reclaim_batch=<n>
+#   level  refuse       the readings trip the gate; a start would be refused
+#          tight        a start would pass, but swap is above the resume
+#                       threshold, so waiting work stays waiting
+#          clear        at or below the resume threshold with normal pressure
+#          off          the check is switched off (enabled=off)
+#          unavailable  not macOS, or neither reading could be taken
+#   The remaining fields are the resolved queue settings from the same file, so
+#   config/memory-gate has exactly one parser.
 #
 # Override: --skip (bin/fm-spawn.sh spells it --skip-memory-check) starts the
 #   worker without reading anything.
@@ -41,7 +63,11 @@
 set -eu
 
 FM_MEMORY_GATE_REFUSED_EXIT=75
-DEFAULT_LIMIT_GB=20
+# Built-in limit: DEFAULT_RAM_PERCENT of physical RAM, never below
+# DEFAULT_FLOOR_GB, and FALLBACK_LIMIT_GB when physical RAM cannot be read.
+DEFAULT_RAM_PERCENT=40
+DEFAULT_FLOOR_GB=4
+FALLBACK_LIMIT_GB=20
 
 usage() {
   sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -50,18 +76,27 @@ usage() {
 TASK=
 CONFIG_DIR=
 SKIP=0
+STATUS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --task) [ $# -ge 2 ] || { echo "error: --task requires a value" >&2; exit 2; }; TASK=$2; shift 2 ;;
     --config) [ $# -ge 2 ] || { echo "error: --config requires a value" >&2; exit 2; }; CONFIG_DIR=$2; shift 2 ;;
     --skip) SKIP=1; shift ;;
+    --status) STATUS=1; shift ;;
     *) echo "error: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$TASK" ] || { echo "error: --task is required" >&2; exit 2; }
+if [ "$STATUS" -eq 1 ]; then
+  [ -z "$TASK" ] && [ "$SKIP" -eq 0 ] || { echo "error: --status takes only --config" >&2; exit 2; }
+else
+  [ -n "$TASK" ] || { echo "error: --task is required" >&2; exit 2; }
+fi
 
-note() { echo "note: memory check $1; starting anyway" >&2; }
+# --status is silent on stderr: its caller runs every few seconds, and the one
+# status line already names an unreadable value.
+note() { [ "$STATUS" -eq 1 ] || echo "note: memory check $1; starting anyway" >&2; }
+config_note() { [ "$STATUS" -eq 1 ] || echo "note: $1" >&2; }
 
 if [ "$SKIP" -eq 1 ]; then
   echo "note: memory check skipped (--skip-memory-check)" >&2
@@ -72,8 +107,25 @@ fi
 # comments are ignored. A malformed line is reported and ignored so a typo
 # never blocks a start or silently turns the check off.
 ENABLED=1
-LIMIT_GB=$DEFAULT_LIMIT_GB
+LIMIT_GB=
 RAM_PERCENT=
+RESUME_PERCENT=85
+QUEUE=on
+DWELL_SECS=120
+SPACING_SECS=90
+STUCK_SECS=3600
+RECLAIM=on
+RECLAIM_AFTER_SECS=300
+RECLAIM_BATCH=2
+
+is_positive_number() {
+  printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)?$' && [ "$(awk -v v="$1" 'BEGIN{print (v>0)}')" = 1 ]
+}
+is_whole_number() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 9 ]
+}
+
 if [ -n "$CONFIG_DIR" ] && [ -f "$CONFIG_DIR/memory-gate" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%%#*}
@@ -85,20 +137,56 @@ if [ -n "$CONFIG_DIR" ] && [ -f "$CONFIG_DIR/memory-gate" ]; then
       enabled=off) ENABLED=0 ;;
       enabled=on) ENABLED=1 ;;
       swap-limit-gb=*)
-        if printf '%s' "$val" | grep -Eq '^[0-9]+(\.[0-9]+)?$' && [ "$(awk -v v="$val" 'BEGIN{print (v>0)}')" = 1 ]; then LIMIT_GB=$val
-        else echo "note: ignoring invalid swap-limit-gb in config/memory-gate" >&2; fi ;;
+        if is_positive_number "$val"; then LIMIT_GB=$val
+        else config_note "ignoring invalid swap-limit-gb in config/memory-gate"; fi ;;
       swap-limit-ram-percent=*)
-        if printf '%s' "$val" | grep -Eq '^[0-9]+(\.[0-9]+)?$' && [ "$(awk -v v="$val" 'BEGIN{print (v>0)}')" = 1 ]; then RAM_PERCENT=$val
-        else echo "note: ignoring invalid swap-limit-ram-percent in config/memory-gate" >&2; fi ;;
-      *) echo "note: ignoring unrecognized line in config/memory-gate: $key" >&2 ;;
+        if is_positive_number "$val"; then RAM_PERCENT=$val
+        else config_note "ignoring invalid swap-limit-ram-percent in config/memory-gate"; fi ;;
+      resume-percent=*)
+        if is_whole_number "$val" && [ "$val" -ge 1 ] && [ "$val" -le 100 ]; then RESUME_PERCENT=$val
+        else config_note "ignoring invalid resume-percent in config/memory-gate"; fi ;;
+      queue=on|queue=off) QUEUE=$val ;;
+      resume-dwell-secs=*)
+        if is_whole_number "$val"; then DWELL_SECS=$val
+        else config_note "ignoring invalid resume-dwell-secs in config/memory-gate"; fi ;;
+      dispatch-spacing-secs=*)
+        if is_whole_number "$val"; then SPACING_SECS=$val
+        else config_note "ignoring invalid dispatch-spacing-secs in config/memory-gate"; fi ;;
+      stuck-alert-secs=*)
+        if is_whole_number "$val" && [ "$val" -ge 1 ]; then STUCK_SECS=$val
+        else config_note "ignoring invalid stuck-alert-secs in config/memory-gate"; fi ;;
+      reclaim=on|reclaim=off) RECLAIM=$val ;;
+      reclaim-after-secs=*)
+        if is_whole_number "$val"; then RECLAIM_AFTER_SECS=$val
+        else config_note "ignoring invalid reclaim-after-secs in config/memory-gate"; fi ;;
+      reclaim-batch=*)
+        if is_whole_number "$val" && [ "$val" -ge 1 ]; then RECLAIM_BATCH=$val
+        else config_note "ignoring invalid reclaim-batch in config/memory-gate"; fi ;;
+      *) config_note "ignoring unrecognized line in config/memory-gate: $key" ;;
     esac
   done < "$CONFIG_DIR/memory-gate"
 fi
-[ "$ENABLED" -eq 1 ] || exit 0
+
+# fmt_gb <number>: one decimal place, or none for a whole number.
+fmt_gb() {
+  awk -v v="$1" 'BEGIN { r = sprintf("%.1f", v); sub(/\.0$/, "", r); print r }'
+}
+
+# status_line <level> <swap_gb> <limit_gb> <resume_gb> <pressure>
+status_line() {
+  printf 'FM_MEMORY_STATUS: level=%s swap_used_gb=%s limit_gb=%s resume_gb=%s pressure=%s queue=%s dwell_secs=%s spacing_secs=%s stuck_secs=%s reclaim=%s reclaim_after_secs=%s reclaim_batch=%s\n' \
+    "$1" "$2" "$3" "$4" "$5" "$QUEUE" "$DWELL_SECS" "$SPACING_SECS" "$STUCK_SECS" "$RECLAIM" "$RECLAIM_AFTER_SECS" "$RECLAIM_BATCH"
+}
+
+if [ "$ENABLED" -ne 1 ]; then
+  [ "$STATUS" -eq 0 ] || status_line off unknown unknown unknown unknown
+  exit 0
+fi
 
 OS=${FM_MEMORY_GATE_TEST_OS:-$(uname -s 2>/dev/null || true)}
 if [ "$OS" != Darwin ]; then
   note "unavailable on ${OS:-this OS} (macOS only)"
+  [ "$STATUS" -eq 0 ] || status_line unavailable unknown unknown unknown unknown
   exit 0
 fi
 
@@ -150,20 +238,30 @@ read_memsize_bytes() {
   sysctl -n hw.memsize 2>/dev/null
 }
 
-# fmt_gb <number>: one decimal place, or none for a whole number.
-fmt_gb() {
-  awk -v v="$1" 'BEGIN { r = sprintf("%.1f", v); sub(/\.0$/, "", r); print r }'
-}
-
-# The opt-in RAM-scaled limit replaces the fixed one only when physical RAM can
-# be read; otherwise the fixed limit stands and one note says so.
+# The limit, in order: an explicit swap-limit-ram-percent, an explicit
+# swap-limit-gb, then the built-in RAM-scaled default with its floor. A
+# percentage needs physical RAM; when that cannot be read the fixed limit
+# stands (the explicit swap-limit-gb, else FALLBACK_LIMIT_GB) and one note says
+# so.
+memsize=
+if memsize=$(read_memsize_bytes) && printf '%s' "$memsize" | grep -Eq '^[0-9]+$' && [ "$memsize" -gt 0 ]; then :; else memsize=; fi
 if [ -n "$RAM_PERCENT" ]; then
-  if memsize=$(read_memsize_bytes) && printf '%s' "$memsize" | grep -Eq '^[0-9]+$' && [ "$memsize" -gt 0 ]; then
+  if [ -n "$memsize" ]; then
     LIMIT_GB=$(awk -v m="$memsize" -v p="$RAM_PERCENT" 'BEGIN { printf "%.4f", m / 1073741824 * p / 100 }')
   else
-    echo "note: physical RAM could not be read, so swap-limit-ram-percent is ignored and the fixed $(fmt_gb "$LIMIT_GB") GB limit applies" >&2
+    LIMIT_GB=${LIMIT_GB:-$FALLBACK_LIMIT_GB}
+    config_note "physical RAM could not be read, so swap-limit-ram-percent is ignored and the fixed $(fmt_gb "$LIMIT_GB") GB limit applies"
+  fi
+elif [ -z "$LIMIT_GB" ]; then
+  if [ -n "$memsize" ]; then
+    LIMIT_GB=$(awk -v m="$memsize" -v p="$DEFAULT_RAM_PERCENT" -v f="$DEFAULT_FLOOR_GB" \
+      'BEGIN { l = m / 1073741824 * p / 100; if (l < f) l = f; printf "%.4f", l }')
+  else
+    LIMIT_GB=$FALLBACK_LIMIT_GB
+    config_note "physical RAM could not be read, so the fixed $(fmt_gb "$LIMIT_GB") GB swap limit applies"
   fi
 fi
+RESUME_GB=$(awk -v l="$LIMIT_GB" -v p="$RESUME_PERCENT" 'BEGIN { printf "%.4f", l * p / 100 }')
 
 SWAP_MB=
 PRESSURE=
@@ -179,12 +277,6 @@ fi
 pressure_tripped=0
 case "$PRESSURE" in warn|critical) pressure_tripped=1 ;; esac
 
-if [ "$swap_tripped" -eq 0 ] && [ "$pressure_tripped" -eq 0 ]; then
-  [ "$swap_ok" -eq 1 ] || note "could not read swap usage"
-  [ "$pressure_ok" -eq 1 ] || note "could not read memory pressure"
-  exit 0
-fi
-
 if [ "$swap_ok" -eq 1 ]; then
   swap_gb=$(fmt_gb "$(awk -v s="$SWAP_MB" 'BEGIN { printf "%.4f", s / 1024 }')")
   swap_phrase="swap used is $swap_gb GB"
@@ -194,6 +286,27 @@ else
 fi
 limit_gb=$(fmt_gb "$LIMIT_GB")
 pressure_word=${PRESSURE:-unknown}
+
+if [ "$STATUS" -eq 1 ]; then
+  if [ "$swap_ok" -eq 0 ] && [ "$pressure_ok" -eq 0 ]; then
+    level=unavailable
+  elif [ "$swap_tripped" -eq 1 ] || [ "$pressure_tripped" -eq 1 ]; then
+    level=refuse
+  elif [ "$swap_ok" -eq 1 ] && [ "$(awk -v s="$SWAP_MB" -v r="$RESUME_GB" 'BEGIN { print (s / 1024 > r) ? 1 : 0 }')" = 1 ]; then
+    level=tight
+  else
+    level=clear
+  fi
+  status_line "$level" "$swap_gb" "$limit_gb" "$(fmt_gb "$RESUME_GB")" "$pressure_word"
+  exit 0
+fi
+
+if [ "$swap_tripped" -eq 0 ] && [ "$pressure_tripped" -eq 0 ]; then
+  [ "$swap_ok" -eq 1 ] || note "could not read swap usage"
+  [ "$pressure_ok" -eq 1 ] || note "could not read memory pressure"
+  exit 0
+fi
+
 echo "Not starting a new worker: $swap_phrase (limit $limit_gb GB), memory pressure is $pressure_word. Start it anyway with --skip-memory-check, or free memory first." >&2
 echo "FM_SPAWN_MEMORY_REFUSED: task=$TASK swap_used_gb=$swap_gb limit_gb=$limit_gb pressure=$pressure_word" >&2
 exit "$FM_MEMORY_GATE_REFUSED_EXIT"

@@ -37,11 +37,18 @@
 #   endpoint exists, a fresh ship or scout spawn runs bin/fm-memory-gate.sh, which
 #   refuses with exit 75, a plain message, and one FM_SPAWN_MEMORY_REFUSED: line on
 #   stderr when swap used is above the limit or memory pressure is warn or
-#   critical; the task stays queued. --relaunch and --secondmate are never gated
-#   (the flag is accepted and ignored there). That script's header and
+#   critical. A refused request is not lost: it joins the machine-wide
+#   waiting-on-memory queue and starts on its own, with these same arguments,
+#   once memory recovers, and one FM_SPAWN_MEMORY_QUEUED: line on stderr says so
+#   (FM_SPAWN_MEMORY_NOT_QUEUED: when the queue is turned off, and
+#   FM_SPAWN_MEMORY_QUEUE_FAILED: if it could not be recorded). A request that
+#   passes the gate while other requests are still waiting is queued behind them
+#   with the same exit 75. --relaunch and --secondmate are never gated (the flag
+#   is accepted and ignored there). bin/fm-memory-gate.sh's header and
 #   docs/configuration.md "Memory gate" own the signals, the config/memory-gate
-#   setting, and the line format. A batch passes the flag to every pair and exits
-#   75 when any pair was refused for memory.
+#   setting, and the refusal line; bin/fm-memory-queue.sh's header owns the queue
+#   and its lines. A batch passes the flag to every pair and exits 75 when any
+#   pair was refused for memory.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
 #   positional harness arg still works for back-compat.
 #   --model <name> and --effort <low|medium|high|xhigh|max> are concrete profile
@@ -333,6 +340,9 @@ RELAUNCH=0
 SKIP_MEMORY_CHECK=0
 POS=()
 want_value=
+# The arguments exactly as given, so a memory refusal can queue this same
+# request for a later start (bin/fm-memory-queue.sh).
+ORIG_ARGS=("$@")
 for a in "$@"; do
   if [ -n "$want_value" ]; then
     case "$a" in
@@ -1547,15 +1557,36 @@ fi
 # machine-readable refusal line). Only a fresh ship or scout spawn is covered; a
 # relaunch and a secondmate spawn never are. It runs before every lock, backlog
 # transition, worktree, and endpoint so a refusal leaves the task queued.
+# A refused request is never lost: it joins the machine-wide waiting-on-memory
+# queue (bin/fm-memory-queue.sh owns the queue and its output lines), which
+# starts it again with these same arguments once memory recovers. A request that
+# passes the gate while others are already waiting joins the queue behind them
+# rather than jumping it; --skip-memory-check and the queue's own start of this
+# task skip that ordering check.
 if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
   memory_gate_args=(--task "$ID" --config "$CONFIG")
   [ "$SKIP_MEMORY_CHECK" -eq 0 ] || memory_gate_args+=(--skip)
   memory_gate_rc=0
+  memory_queue_reason=
   "$SCRIPT_DIR/fm-memory-gate.sh" "${memory_gate_args[@]}" || memory_gate_rc=$?
   if [ "$memory_gate_rc" -eq "$MEMORY_GATE_REFUSED_EXIT" ]; then
-    exit "$MEMORY_GATE_REFUSED_EXIT"
+    memory_queue_reason="memory was short when it was started"
   elif [ "$memory_gate_rc" -ne 0 ]; then
     echo "note: memory check failed (exit $memory_gate_rc); starting anyway" >&2
+  elif [ "$SKIP_MEMORY_CHECK" -eq 0 ] && [ "${FM_MEMORY_QUEUE_DISPATCH_TASK:-}" != "$ID" ]; then
+    memory_wait_rc=0
+    FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-memory-queue.sh" should-wait --task "$ID" || memory_wait_rc=$?
+    if [ "$memory_wait_rc" -eq "$MEMORY_GATE_REFUSED_EXIT" ]; then
+      echo "Not starting a new worker yet: other work is already waiting for memory and starts first. Start it anyway with --skip-memory-check." >&2
+      memory_queue_reason="other work was already waiting for memory"
+    fi
+  fi
+  if [ -n "$memory_queue_reason" ]; then
+    if ! FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-memory-queue.sh" enqueue --task "$ID" --kind "$KIND" \
+      --reason "$memory_queue_reason" -- "${ORIG_ARGS[@]}" >&2; then
+      echo "FM_SPAWN_MEMORY_QUEUE_FAILED: task=$ID - this request could NOT be queued and will not start on its own; start it again by hand once memory recovers" >&2
+    fi
+    exit "$MEMORY_GATE_REFUSED_EXIT"
   fi
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
@@ -3901,6 +3932,10 @@ if [ -n "$SPAWN_DEFERRED_SIGNAL" ]; then
   SPAWN_LAUNCH_SUCCESS=1
   exit "$SPAWN_DEFERRED_SIGNAL_STATUS"
 fi
+
+# A worker whose agent was stopped to free memory (bin/fm-memory-queue.sh
+# reclaim) is running again once its relaunch succeeds, so that marker is spent.
+[ "$RELAUNCH" -ne 1 ] || rm -f "$STATE/$ID.memory-reclaim"
 
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"

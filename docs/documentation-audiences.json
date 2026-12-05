@@ -194,6 +194,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/graft/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/harness-adapters/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -247,6 +251,10 @@
     },
     {
       "path": ".agents/skills/harness-adapters/references/harness/pi.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/memory-queue/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -335,6 +343,10 @@
     },
     {
       "path": ".agents/skills/unlazy/templates/gates-node.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".github/copilot-instructions.md",
       "audience": "agent-runtime"
     },
     {
@@ -503,6 +515,10 @@
     },
     {
       "path": "docs/launch-records.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/memory-queue.md",
       "audience": "operator-current"
     },
     {
