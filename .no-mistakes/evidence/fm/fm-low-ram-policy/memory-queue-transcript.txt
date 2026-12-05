@@ -1,0 +1,106 @@
+# 48 GB Mac; default swap limit = 40% RAM = 19.2 GB; resume threshold = 85% of limit = 16.3 GB
+$ [home=main swap=25000MB t=+0s] fm-memory-queue.sh enqueue --task alpha --kind ship --reason memory short -- alpha /projects/demo --mode no-mistakes
+Queued instead: alpha will start on its own when memory recovers (position 1 of 1 waiting for memory).
+Tell the captain once, in plain words, that this work is waiting for memory and will start on its own. Then run: bin/fm-memory-queue.sh ack-notice
+Keep supervision running while it waits: the queue is started from the watcher.
+FM_SPAWN_MEMORY_QUEUED: task=alpha position=1 waiting=1 notice=owed
+(exit )
+$ [home=sm swap=25000MB t=+5s] fm-memory-queue.sh enqueue --task beta --kind scout --reason memory short -- beta /projects/demo
+Queued instead: beta will start on its own when memory recovers (position 2 of 2 waiting for memory).
+The captain has already been told that work is waiting for memory; no new message is owed for this one.
+Keep supervision running while it waits: the queue is started from the watcher.
+FM_SPAWN_MEMORY_QUEUED: task=beta position=2 waiting=2 notice=already-told
+(exit )
+$ [home=main swap=25000MB t=+10s] fm-memory-queue.sh enqueue --task gamma --kind ship --reason memory short -- gamma /projects/demo
+Queued instead: gamma will start on its own when memory recovers (position 3 of 3 waiting for memory).
+The captain has already been told that work is waiting for memory; no new message is owed for this one.
+Keep supervision running while it waits: the queue is started from the watcher.
+FM_SPAWN_MEMORY_QUEUED: task=gamma position=3 waiting=3 notice=already-told
+(exit )
+$ [home=main swap=25000MB t=+11s] fm-memory-queue.sh prioritize gamma 10
+Set gamma to priority 10; lower numbers start first.
+(exit )
+$ [home=main swap=25000MB t=+12s] fm-memory-queue.sh ack-notice
+Recorded: the captain has been told that work is waiting for memory.
+(exit )
+
+# --- simulated firstmate restart: fresh processes, only the on-disk queue remains ---
+$ [home=main swap=25000MB t=+20s] fm-memory-queue.sh list
+FM_MEMORY_STATUS: level=refuse swap_used_gb=24.4 limit_gb=19.2 resume_gb=16.3 pressure=normal queue=on dwell_secs=120 spacing_secs=90 stuck_secs=3600 reclaim=on reclaim_after_secs=300 reclaim_batch=2
+FM_AUTONOMOUS_MODE: mode=working-hours source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T10:00 local_day=mon
+Waiting for memory, in start order:
+  1. gamma  state=waiting  waited=10s  priority=10  this home
+  2. alpha  state=waiting  waited=20s  priority=50  this home
+  3. beta  state=waiting  waited=15s  priority=50  home /private<tmp>/sm
+Not starting yet: memory is still short (level refuse).
+(exit )
+
+# swap 17 GB: under the 19.2 GB limit but above the 16.3 GB resume threshold -> hysteresis holds
+$ [home=main swap=17000MB t=+30s] fm-memory-queue.sh tick --now
+(exit )
+$ [home=main swap=17000MB t=+30s] fm-memory-queue.sh dispatch
+Not starting gamma yet: memory is still short (level tight).
+FM_MEMORY_QUEUE_DISPATCH: result=none task=gamma reason=not-ready remaining=3
+(exit )
+
+# swap 10 GB: must stay clear for the 120 s settling period before the first start
+$ [home=main swap=10000MB t=+40s] fm-memory-queue.sh tick --now
+(exit )
+$ [home=sm swap=10000MB t=+41s] fm-memory-queue.sh tick --now
+(exit )
+$ [home=main swap=10000MB t=+60s] fm-memory-queue.sh dispatch
+Not starting gamma yet: memory has read clear for 20s of the required 120s.
+FM_MEMORY_QUEUE_DISPATCH: result=none task=gamma reason=not-ready remaining=3
+(exit )
+$ [home=main swap=10000MB t=+200s] fm-memory-queue.sh tick --now
+actionable: check: memory-queue ready: memory has recovered and gamma is next. Run bin/fm-memory-queue.sh dispatch
+(exit )
+$ [home=main swap=10000MB t=+200s] fm-memory-queue.sh dispatch
+Starting queued request gamma.
+FM_MEMORY_QUEUE_DISPATCH: result=started task=gamma remaining=2
+(exit )
+# spacing: second start not before 90 s after the first
+$ [home=main swap=10000MB t=+230s] fm-memory-queue.sh dispatch
+Not starting alpha yet: the previous start was 30s ago and starts are spaced 90s apart.
+FM_MEMORY_QUEUE_DISPATCH: result=none task=alpha reason=not-ready remaining=2
+(exit )
+$ [home=main swap=10000MB t=+300s] fm-memory-queue.sh tick --now
+actionable: check: memory-queue ready: memory has recovered and alpha is next. Run bin/fm-memory-queue.sh dispatch
+(exit )
+$ [home=main swap=10000MB t=+300s] fm-memory-queue.sh dispatch
+Starting queued request alpha.
+FM_MEMORY_QUEUE_DISPATCH: result=started task=alpha remaining=1
+(exit )
+# beta belongs to the secondmate home; only that home starts it
+$ [home=main swap=10000MB t=+400s] fm-memory-queue.sh dispatch
+FM_MEMORY_QUEUE_DISPATCH: result=none reason=no-request-is-startable remaining=1
+(exit )
+$ [home=sm swap=10000MB t=+400s] fm-memory-queue.sh tick --now
+actionable: check: memory-queue ready: memory has recovered and beta is next. Run bin/fm-memory-queue.sh dispatch
+(exit )
+$ [home=sm swap=10000MB t=+400s] fm-memory-queue.sh dispatch
+Starting queued request beta.
+FM_MEMORY_QUEUE_DISPATCH: result=started task=beta remaining=0
+(exit )
+$ [home=main swap=10000MB t=+410s] fm-memory-queue.sh list
+FM_MEMORY_STATUS: level=clear swap_used_gb=9.8 limit_gb=19.2 resume_gb=16.3 pressure=normal queue=on dwell_secs=120 spacing_secs=90 stuck_secs=3600 reclaim=on reclaim_after_secs=300 reclaim_batch=2
+FM_AUTONOMOUS_MODE: mode=working-hours source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T10:00 local_day=mon
+Nothing is waiting for memory.
+(exit )
+
+# stub fm-spawn log (actual start order)
+STUB fm-spawn started gamma in home main
+STUB fm-spawn started alpha in home main
+STUB fm-spawn started beta in home sm
+
+# queue audit log
+1796666400	episode-opened	/private<tmp>/main	-	work is waiting for memory
+1796666400	enqueued	/private<tmp>/main	alpha	memory short
+1796666405	enqueued	/private<tmp>/sm	beta	memory short
+1796666410	enqueued	/private<tmp>/main	gamma	memory short
+1796666411	prioritized	/private<tmp>/main	gamma	priority 10
+1796666412	notice-acknowledged	/private<tmp>/main	-	the captain was told
+1796666600	started	/private<tmp>/main	gamma	started from the queue
+1796666700	started	/private<tmp>/main	alpha	started from the queue
+1796666800	started	/private<tmp>/sm	beta	started from the queue
+1796666800	episode-closed	/private<tmp>/sm	-	nothing is waiting for memory

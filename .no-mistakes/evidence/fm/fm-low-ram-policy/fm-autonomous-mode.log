@@ -1,0 +1,9 @@
+ok - autonomous mode: the default window is 08:30:00 inclusive to 17:00:00 exclusive, Pacific
+ok - autonomous mode: non-working days are autonomous, and the working days are configurable
+ok - autonomous mode: the window stays on the Pacific wall clock across daylight-saving changes
+ok - autonomous mode: the window, days, and zone come from config/autonomous-mode
+ok - autonomous mode: config can pin either mode, and mode=auto follows the schedule
+ok - autonomous mode: a malformed setting is reported and ignored, never silently applied
+ok - autonomous mode: when the time cannot be read the answer is working hours, so nothing acts on its own
+ok - autonomous mode: is-autonomous is silent and answers 0 or 1
+ok - autonomous mode: usage errors exit 2, and the real clock yields a schedule answer

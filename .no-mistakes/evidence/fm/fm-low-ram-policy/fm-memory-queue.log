@@ -1,0 +1,35 @@
+ok - a refused request is recorded and later started with exactly its original arguments
+ok - queueing the same request again keeps one entry, its place, and the newest arguments
+ok - queued requests survive a firstmate restart and still start in order
+ok - a start killed midway returns to the queue and starts on the next attempt
+ok - two homes queueing and starting at once lose no request and start none twice
+ok - requests start by priority and then arrival, one machine-wide order across homes
+ok - a new request joins the queue behind waiting ones instead of jumping it
+ok - queued work starts only after memory stays under the resume threshold, one start per spacing period
+ok - a start refused for memory again stays queued and waits for recovery again
+ok - the watcher's tick takes a reading at most once per cadence window
+ok - an empty queue is silent, creates nothing, and never holds a start
+ok - an unusable queue lets starts proceed and reports an unrecorded request as a failure
+ok - queue=off records no new request and holds nothing back, while queued entries still start
+ok - a queued request whose worker was started by hand leaves the queue
+ok - one waiting-for-memory message is owed per episode, and raised once more only if unacknowledged
+ok - an acknowledged waiting-for-memory message is never raised again
+ok - a secondmate home leaves captain messages to a running main home and raises them itself otherwise
+ok - queued work that has not moved for an hour raises exactly one alert per stuck episode
+ok - the stuck alert period is configurable
+ok - a start that fails for a non-memory reason stays queued until retried
+ok - a request left failed does not hold a low-memory episode open
+ok - a request leaves the queue unstarted only by an explicit drop with a recorded reason
+ok - a home that stops supervising keeps its request but stops holding up other homes
+ok - a home that leaves its turn unused keeps its request but stops holding up other homes
+ok - queued requests count as work that needs supervision until they have started
+ok - the watcher's own poll loop surfaces a queued request that is ready to start
+ok - only finished-and-preserved or waiting-on-a-recorded-decision idle workers are listed as safe to stop
+ok - autonomous reclaim refuses every busy, unreadable, unpreserved, or unresumable worker
+ok - a worker that starts working between the check and the stop is left alone
+ok - a stop whose control call also wrote a note is still recorded as a stop
+ok - autonomous reclaim stops the longest-idle safe workers and keeps every record needed to resume them
+ok - during working hours reclaim only suggests, and stops exactly the workers the captain names
+ok - reclaim acts on its own exactly outside the working-hours window: 08:30:00 and 16:59:59 ask, 08:29:59 and 17:00:00 act
+ok - the watcher asks for a suggestion during working hours and for automatic reclaim in autonomous mode
+ok - no reclaim is requested with nothing to stop or with reclaim turned off

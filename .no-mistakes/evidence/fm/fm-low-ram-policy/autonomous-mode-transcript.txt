@@ -1,0 +1,16 @@
+# Autonomous-mode boundary transcript (default window 08:30-17:00 America/Los_Angeles, Mon-Fri)
+$ FM_AUTONOMOUS_MODE_TEST_NOW=<2026-12-07 08:29:59 PT> bin/fm-autonomous-mode.sh --config <empty> status
+FM_AUTONOMOUS_MODE: mode=autonomous source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T08:29 local_day=mon
+$ FM_AUTONOMOUS_MODE_TEST_NOW=<2026-12-07 08:30:00 PT> bin/fm-autonomous-mode.sh --config <empty> status
+FM_AUTONOMOUS_MODE: mode=working-hours source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T08:30 local_day=mon
+$ FM_AUTONOMOUS_MODE_TEST_NOW=<2026-12-07 16:59:59 PT> bin/fm-autonomous-mode.sh --config <empty> status
+FM_AUTONOMOUS_MODE: mode=working-hours source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T16:59 local_day=mon
+$ FM_AUTONOMOUS_MODE_TEST_NOW=<2026-12-07 17:00:00 PT> bin/fm-autonomous-mode.sh --config <empty> status
+FM_AUTONOMOUS_MODE: mode=autonomous source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T17:00 local_day=mon
+$ FM_AUTONOMOUS_MODE_TEST_NOW=<2026-07-06 08:30:00 PT> bin/fm-autonomous-mode.sh --config <empty> status
+FM_AUTONOMOUS_MODE: mode=working-hours source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-07-06T08:30 local_day=mon
+$ FM_AUTONOMOUS_MODE_TEST_NOW=<2026-12-05 12:00:00 PT> bin/fm-autonomous-mode.sh --config <empty> status
+FM_AUTONOMOUS_MODE: mode=autonomous source=schedule timezone=America/Los_Angeles working_hours=08:30-17:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-05T12:00 local_day=sat
+
+# Configurable window: config/autonomous-mode with working-hours=09:00-18:00, timezone=America/New_York
+FM_AUTONOMOUS_MODE: mode=working-hours source=schedule timezone=America/New_York working_hours=09:00-18:00 working_days=mon,tue,wed,thu,fri local_time=2026-12-07T17:30 local_day=mon

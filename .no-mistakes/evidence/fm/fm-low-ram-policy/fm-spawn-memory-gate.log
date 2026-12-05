@@ -1,0 +1,23 @@
+ok - healthy readings let the start proceed with no output
+ok - swap above the limit refuses with the plain message, the machine line, and exit 75
+ok - memory pressure warn or critical refuses on its own
+ok - the skip flag starts the worker despite tripping readings
+ok - config/memory-gate changes the threshold or turns the check off, and a bad line is ignored loudly
+ok - the built-in swap limit is 40% of physical RAM, never below 4 GB, and 20 GB when RAM cannot be read
+ok - config/memory-gate can set the limit in GB or as a percentage of RAM, per workstation
+ok - --status reports clear, tight, refuse, off, or unavailable in one line and never refuses
+ok - --status carries the resolved queue settings, and an invalid one keeps its default
+ok - a reading failure or non-macOS host proceeds with a one-line note
+ok - real readings parse on this host (exit 0)
+ok - a refused ship or scout spawn creates no worker and leaves the backlog item queued
+ok - a refused spawn is queued once and later started with exactly its original arguments
+ok - a queued request restarts through the real spawn path and is never lost when that start fails
+ok - a new spawn joins the queue behind waiting work, and --skip-memory-check still starts at once
+ok - queue=off and an unusable queue are reported plainly and never block a healthy start
+ok - healthy readings leave a spawn on its ordinary path
+ok - the skip flag and config/memory-gate override the gate through fm-spawn
+ok - a gate script failure other than a refusal lets the spawn proceed with one note
+ok - --relaunch and --secondmate spawns are never gated or queued
+ok - a refused batch queues each pair as its own request, and the skip flag reaches every pair
+ok - the flag, the machine lines, and the exit code are documented in --help
+# all fm-spawn-memory-gate tests passed

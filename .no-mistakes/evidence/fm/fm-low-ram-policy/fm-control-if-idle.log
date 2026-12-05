@@ -1,0 +1,8 @@
+ok - fm-control exit --if-idle: an idle agent is stopped and its worktree, record, and endpoint are kept
+ok - fm-control exit --if-idle: a busy agent is refused before a single byte is sent
+ok - fm-control exit --if-idle: an agent whose activity cannot be proven idle is refused
+ok - fm-control exit --if-idle --dry-run: reports the verdict and sends nothing
+ok - fm-control exit --if-idle: an already-stopped agent is idempotent success
+ok - fm-control: --if-idle and --dry-run belong to exit only, and --dry-run needs --if-idle
+ok - memory reclaim stops an idle finished worker through the real control plane, keeps everything, and it resumes
+ok - memory reclaim through the real control plane sends nothing to a busy worker
