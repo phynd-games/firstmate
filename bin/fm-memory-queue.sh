@@ -80,7 +80,10 @@
 #                Before any of that, queue or no queue, it asks the memory check
 #                for one machine-wide sample (`fm-memory-gate.sh --sample`) when
 #                the last one is FM_MEMORY_QUEUE_SAMPLE_SECS old, so whichever
-#                home ticks first takes it and the others skip it.
+#                home ticks first takes it and the others skip it. The tick
+#                stamps every attempt itself, so a rule that takes no sample
+#                (policy=swap, the check off, not macOS) is asked only once per
+#                cadence too.
 #   dispatch     Run by firstmate on a `ready` wake. Starts the next request if
 #                it belongs to this home and the conditions above still hold,
 #                by re-running bin/fm-spawn.sh with the recorded arguments.
@@ -233,13 +236,18 @@ if [ "$VERB" = tick ]; then
     read -r _stamp < "$QUEUE_ROOT/sample-stamp" 2>/dev/null || _stamp=
   fi
   _now=$(now)
+  _due=0
   case "$_stamp" in
-    ''|*[!0-9]*|0?*) gate --sample >/dev/null 2>&1 || true ;;
+    ''|*[!0-9]*|0?*) _due=1 ;;
     *)
-      if [ $((_now - _stamp)) -ge "$SAMPLE_SECS" ] || [ "$_now" -lt "$_stamp" ]; then
-        gate --sample >/dev/null 2>&1 || true
-      fi ;;
+      if [ $((_now - _stamp)) -ge "$SAMPLE_SECS" ] || [ "$_now" -lt "$_stamp" ]; then _due=1; fi ;;
   esac
+  if [ "$_due" -eq 1 ]; then
+    gate --sample >/dev/null 2>&1 || true
+    if mkdir -p "$QUEUE_ROOT" 2>/dev/null && printf '%s\n' "$_now" > "$QUEUE_ROOT/sample-stamp.$$" 2>/dev/null; then
+      mv -f "$QUEUE_ROOT/sample-stamp.$$" "$QUEUE_ROOT/sample-stamp" 2>/dev/null || rm -f "$QUEUE_ROOT/sample-stamp.$$"
+    fi
+  fi
   _any=0
   for _entry in "$ENTRIES"/*.entry; do
     [ -e "$_entry" ] && { _any=1; break; }

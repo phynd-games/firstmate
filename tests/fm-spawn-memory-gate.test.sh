@@ -278,6 +278,12 @@ test_compressor_and_swap_disk_capacity_refuse() {
   assert_contains "$out" 'reason=capacity' "machine line should name capacity"
   SEG=70 check --config "$(new_config 'compressor-space-refuse-percent=60')"
   expect_code "$REFUSED" "$rc" "a lowered compressor figure should refuse sooner"
+  SEG=69 level --config "$(new_config 'compressor-space-refuse-percent=80')"
+  expect_field level tight "a compressor within 20 points of its limit reads tight"
+  SEG=10 level --config "$(new_config 'compressor-space-refuse-percent=15')"
+  expect_field level clear "a compressor figure of 20 or less leaves no tight margin, so it can still read clear"
+  SEG=15 level --config "$(new_config 'compressor-space-refuse-percent=15')"
+  expect_field level refuse "the lowered compressor figure still refuses at its limit"
   # 50 GiB of RAM: at least 10 GB must be free on the swap disk.
   DISK=10240 check
   expect_code 0 "$rc" "exactly the swap-disk floor should proceed"

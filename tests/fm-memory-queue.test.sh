@@ -520,12 +520,18 @@ test_tick_keeps_one_memory_sample_for_the_whole_machine() {
   [ "$(sample_count)" = 5 ] || fail "a stamp with a leading zero should be replaced"
   assert_absent "$QROOT/entries" "sampling must not create the queue itself"
   assert_absent "$main/state/.wake-queue" "sampling must not wake firstmate"
-  # Under the fallback rule nothing compares samples, so none is taken.
+  # Under the fallback rule nothing compares samples, so none is taken, and the
+  # memory check is still asked only once per sample interval.
   new_world sample-swap
   main=$(new_home main)
   printf 'policy=swap\n' > "$main/config/memory-gate"
   q "$main" "$CLEAR" 1000 tick
-  assert_absent "$QROOT" "policy=swap must leave no sample behind"
+  assert_absent "$QROOT/samples" "policy=swap must leave no sample behind"
+  printf 'policy=headroom\n' > "$main/config/memory-gate"
+  q "$main" "$CLEAR" 1029 tick
+  assert_absent "$QROOT/samples" "a tick inside the sample interval must not ask the memory check again"
+  q "$main" "$CLEAR" 1030 tick
+  [ "$(sample_count)" = 1 ] || fail "the next interval should ask the memory check again"
   pass "the watcher's tick keeps one memory sample for the whole machine, about every 30 s"
 }
 

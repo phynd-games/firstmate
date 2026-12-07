@@ -39,7 +39,7 @@ That gives three levels, reported by `bin/fm-memory-gate.sh --status`:
 | Level | Meaning | New request | Waiting requests |
 | --- | --- | --- | --- |
 | `clear` | None of the conditions below | Starts, unless others are already waiting | May start after the settling period |
-| `tight` | A start would pass, but headroom is under the resume figure, the compressor is within 20 points of its limit, or swap is near a named ceiling | Starts, unless others are already waiting | Keep waiting |
+| `tight` | A start would pass, but headroom is under the resume figure, the compressor is within 20 points of its limit (when that limit is above 20), or swap is near a named ceiling | Starts, unless others are already waiting | Keep waiting |
 | `refuse` | Any of the five conditions above | Refused and queued | Keep waiting |
 
 One more worker is budgeted at 2 GB and reserved at 1.25 times that, because on a busy machine room for new memory is made by compressing other memory rather than by dropping cache.
