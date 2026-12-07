@@ -66,15 +66,13 @@
 #
 # Records. Both live in the machine-wide directory bin/fm-memory-queue.sh owns
 # (its header owns the layout and the default path; FM_MEMORY_QUEUE_ROOT
-# overrides it), and only policy=headroom on macOS writes the samples and
-# admissions records:
+# overrides it), and only policy=headroom on macOS writes them:
 #   samples       one line per --sample, space-separated:
 #                   <epoch> <crossings> <swapouts-mb> <uncompressed-mb> <compressed-mb>
 #                 with `-` for a reading that could not be taken. Lines older
 #                 than sample-keep-days are dropped about once a day.
 #   sample-stamp  the epoch of the newest sample, so the caller can decide
-#                 cheaply whether another is due. bin/fm-memory-queue.sh also
-#                 writes it after every attempt, under any rule.
+#                 cheaply whether another is due.
 #   admissions    one line per start let through, tab-separated:
 #                   <epoch> <home> <task>
 #                 rewritten on each --reserve to hold only starts younger than

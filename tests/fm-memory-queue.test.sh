@@ -532,6 +532,17 @@ test_tick_keeps_one_memory_sample_for_the_whole_machine() {
   assert_absent "$QROOT/samples" "a tick inside the sample interval must not ask the memory check again"
   q "$main" "$CLEAR" 1030 tick
   [ "$(sample_count)" = 1 ] || fail "the next interval should ask the memory check again"
+  # A home whose rule takes no sample must not hold back one that does.
+  new_world sample-mixed
+  main=$(new_home main)
+  other=$(new_home other)
+  printf 'policy=swap\n' > "$other/config/memory-gate"
+  q "$other" "$CLEAR" 1000 tick
+  q "$main" "$CLEAR" 1001 tick
+  [ "$(sample_count)" = 1 ] || fail "a policy=swap tick must not stop a headroom home from sampling"
+  q "$other" "$CLEAR" 1031 tick
+  q "$main" "$CLEAR" 1032 tick
+  [ "$(sample_count)" = 2 ] || fail "the headroom home should keep sampling while a policy=swap home ticks first"
   pass "the watcher's tick keeps one memory sample for the whole machine, about every 30 s"
 }
 

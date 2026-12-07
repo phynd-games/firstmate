@@ -29,6 +29,8 @@
 #     episode                     the current low-memory episode (notice and alert claims)
 #     seq                         arrival counter
 #     log                         append-only audit trail of every queue change
+#     sample-attempts/<home>      when a home last asked for a sample that
+#                                 was not taken
 #     samples, sample-stamp, admissions   the memory check's own records, which
 #                                 live here so every home shares them;
 #                                 bin/fm-memory-gate.sh owns their format
@@ -80,10 +82,11 @@
 #                Before any of that, queue or no queue, it asks the memory check
 #                for one machine-wide sample (`fm-memory-gate.sh --sample`) when
 #                the last one is FM_MEMORY_QUEUE_SAMPLE_SECS old, so whichever
-#                home ticks first takes it and the others skip it. The tick
-#                stamps every attempt itself, so a rule that takes no sample
-#                (policy=swap, the check off, not macOS) is asked only once per
-#                cadence too.
+#                home ticks first takes it and the others skip it. A home whose
+#                rule takes no sample (policy=swap, the check off, not macOS)
+#                records its own attempt under sample-attempts/, so it asks
+#                only once per cadence and never holds back another home's
+#                sample.
 #   dispatch     Run by firstmate on a `ready` wake. Starts the next request if
 #                it belongs to this home and the conditions above still hold,
 #                by re-running bin/fm-spawn.sh with the recorded arguments.
@@ -243,9 +246,29 @@ if [ "$VERB" = tick ]; then
       if [ $((_now - _stamp)) -ge "$SAMPLE_SECS" ] || [ "$_now" -lt "$_stamp" ]; then _due=1; fi ;;
   esac
   if [ "$_due" -eq 1 ]; then
+    _attempt_dir="$QUEUE_ROOT/sample-attempts"
+    _attempt="$_attempt_dir/${FM_HOME//[!A-Za-z0-9._-]/_}"
+    _last=
+    if [ -f "$_attempt" ]; then
+      read -r _last < "$_attempt" 2>/dev/null || _last=
+    fi
+    case "$_last" in
+      ''|*[!0-9]*|0?*) ;;
+      *) if [ "$_now" -ge "$_last" ] && [ $((_now - _last)) -lt "$SAMPLE_SECS" ]; then _due=0; fi ;;
+    esac
+  fi
+  if [ "$_due" -eq 1 ]; then
     gate --sample >/dev/null 2>&1 || true
-    if mkdir -p "$QUEUE_ROOT" 2>/dev/null && printf '%s\n' "$_now" > "$QUEUE_ROOT/sample-stamp.$$" 2>/dev/null; then
-      mv -f "$QUEUE_ROOT/sample-stamp.$$" "$QUEUE_ROOT/sample-stamp" 2>/dev/null || rm -f "$QUEUE_ROOT/sample-stamp.$$"
+    _stamp=
+    if [ -f "$QUEUE_ROOT/sample-stamp" ]; then
+      read -r _stamp < "$QUEUE_ROOT/sample-stamp" 2>/dev/null || _stamp=
+    fi
+    case "$_stamp" in
+      ''|*[!0-9]*|0?*) _stamp=0 ;;
+    esac
+    if [ "$_stamp" -lt "$_now" ] && mkdir -p "$_attempt_dir" 2>/dev/null \
+      && printf '%s\n' "$_now" > "$_attempt.$$" 2>/dev/null; then
+      mv -f "$_attempt.$$" "$_attempt" 2>/dev/null || rm -f "$_attempt.$$"
     fi
   fi
   _any=0
