@@ -36,8 +36,9 @@
 #   gate would refuse it. Before any lock, backlog transition, worktree, or
 #   endpoint exists, a fresh ship or scout spawn runs bin/fm-memory-gate.sh, which
 #   refuses with exit 75, a plain message, and one FM_SPAWN_MEMORY_REFUSED: line on
-#   stderr when swap used is above the limit or memory pressure is warn or
-#   critical. A refused request is not lost: it joins the machine-wide
+#   stderr when its readings say one more worker would leave this Mac short of
+#   memory. A start that is let through is recorded with that script's --reserve
+#   so the next check counts it. A refused request is not lost: it joins the machine-wide
 #   waiting-on-memory queue and starts on its own, with these same arguments,
 #   once memory recovers, and one FM_SPAWN_MEMORY_QUEUED: line on stderr says so
 #   (FM_SPAWN_MEMORY_NOT_QUEUED: when the queue is turned off, and
@@ -1568,7 +1569,7 @@ if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
   [ "$SKIP_MEMORY_CHECK" -eq 0 ] || memory_gate_args+=(--skip)
   memory_gate_rc=0
   memory_queue_reason=
-  "$SCRIPT_DIR/fm-memory-gate.sh" "${memory_gate_args[@]}" || memory_gate_rc=$?
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-memory-gate.sh" "${memory_gate_args[@]}" || memory_gate_rc=$?
   if [ "$memory_gate_rc" -eq "$MEMORY_GATE_REFUSED_EXIT" ]; then
     memory_queue_reason="memory was short when it was started"
   elif [ "$memory_gate_rc" -ne 0 ]; then
@@ -1588,6 +1589,10 @@ if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
     fi
     exit "$MEMORY_GATE_REFUSED_EXIT"
   fi
+  # This start is going ahead, so record it: the next check counts its memory
+  # cost before that cost shows in the readings (bin/fm-memory-gate.sh owns the
+  # record). A start that skipped the check still costs memory, so it counts.
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-memory-gate.sh" --reserve --task "$ID" --config "$CONFIG" || true
 fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"

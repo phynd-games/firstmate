@@ -29,6 +29,11 @@
 #     episode                     the current low-memory episode (notice and alert claims)
 #     seq                         arrival counter
 #     log                         append-only audit trail of every queue change
+#     sample-attempts/<home>      when a home last asked for a sample that
+#                                 was not taken
+#     samples, sample-stamp, admissions   the memory check's own records, which
+#                                 live here so every home shares them;
+#                                 bin/fm-memory-gate.sh owns their format
 #   It is under the user's state directory, not a temp directory, so a reboot
 #   keeps it. An entry is written with a temp file and a rename, so a request
 #   is either wholly recorded or absent, never torn.
@@ -44,8 +49,9 @@
 # earliest arrival. One request starts at a time, machine-wide.
 #
 # When waiting work starts (hysteresis). bin/fm-memory-gate.sh --status owns the
-# readings and every threshold. A request starts only when the level has been
-# clear (at or below the resume threshold, pressure normal) for the whole dwell
+# readings and every threshold, including what makes the level clear rather
+# than only good enough for a new start. A request starts only when the level
+# has been clear for the whole dwell
 # period, and at least the spacing period after the previous start, so one
 # start's memory cost is visible before the next. A fresh spawn that passes the
 # gate while other requests are still waiting joins the queue behind them
@@ -73,6 +79,14 @@
 #                per FM_MEMORY_QUEUE_TICK_SECS (default 30) per home; --now
 #                skips that cadence. Prints one `actionable: <reason>` line per
 #                wake appended; the watcher wakes firstmate when any is printed.
+#                Before any of that, queue or no queue, it asks the memory check
+#                for one machine-wide sample (`fm-memory-gate.sh --sample`) when
+#                the last one is FM_MEMORY_QUEUE_SAMPLE_SECS old, so whichever
+#                home ticks first takes it and the others skip it. A home whose
+#                rule takes no sample (policy=swap, the check off, not macOS)
+#                records its own attempt under sample-attempts/, so it asks
+#                only once per cadence and never holds back another home's
+#                sample.
 #   dispatch     Run by firstmate on a `ready` wake. Starts the next request if
 #                it belongs to this home and the conditions above still hold,
 #                by re-running bin/fm-spawn.sh with the recorded arguments.
@@ -139,6 +153,7 @@
 # Environment:
 #   FM_MEMORY_QUEUE_ROOT           the queue directory (tests isolate with it)
 #   FM_MEMORY_QUEUE_TICK_SECS      tick cadence per home (30)
+#   FM_MEMORY_QUEUE_SAMPLE_SECS    memory sample cadence, machine-wide (30)
 #   FM_MEMORY_QUEUE_HOME_FRESH_SECS  a home with no tick for this long is not
 #                                  waited on for ordering (300)
 #   FM_MEMORY_QUEUE_OFFER_SECS     a ready request its home has not started for
@@ -193,15 +208,69 @@ TICK_SECS=${FM_MEMORY_QUEUE_TICK_SECS:-30}
 HOME_FRESH_SECS=${FM_MEMORY_QUEUE_HOME_FRESH_SECS:-300}
 OFFER_SECS=${FM_MEMORY_QUEUE_OFFER_SECS:-600}
 NOTICE_GRACE_SECS=${FM_MEMORY_QUEUE_NOTICE_GRACE_SECS:-120}
-for _setting in TICK_SECS HOME_FRESH_SECS OFFER_SECS NOTICE_GRACE_SECS; do
+SAMPLE_SECS=${FM_MEMORY_QUEUE_SAMPLE_SECS:-30}
+for _setting in TICK_SECS HOME_FRESH_SECS OFFER_SECS NOTICE_GRACE_SECS SAMPLE_SECS; do
   case "${!_setting}" in
     ''|*[!0-9]*) echo "fm-memory-queue: ${_setting} must be a whole number of seconds" >&2; exit 2 ;;
   esac
 done
 
+now() {
+  case "${FM_MEMORY_QUEUE_TEST_NOW:-}" in
+    ''|*[!0-9]*) date +%s ;;
+    *) printf '%s\n' "$FM_MEMORY_QUEUE_TEST_NOW" ;;
+  esac
+}
+
+# gate <args...>: bin/fm-memory-gate.sh for this home, on this script's clock.
+gate() {
+  FM_HOME="$FM_HOME" FM_MEMORY_GATE_TEST_NOW="${FM_MEMORY_QUEUE_TEST_NOW:-}" \
+    "$SCRIPT_DIR/fm-memory-gate.sh" "$@" --config "$CONFIG"
+}
+
 # The watcher calls tick every poll cycle, so the empty-queue answer must cost
-# almost nothing: no library is sourced and no reading is taken.
+# almost nothing: no library is sourced and no lock is taken. Its one standing
+# job is the machine-wide memory sample, taken by whichever home's tick first
+# finds the last one SAMPLE_SECS old, queue or no queue, because the memory
+# check compares kernel counters against it.
 if [ "$VERB" = tick ]; then
+  _stamp=
+  if [ -f "$QUEUE_ROOT/sample-stamp" ]; then
+    read -r _stamp < "$QUEUE_ROOT/sample-stamp" 2>/dev/null || _stamp=
+  fi
+  _now=$(now)
+  _due=0
+  case "$_stamp" in
+    ''|*[!0-9]*|0?*) _due=1 ;;
+    *)
+      if [ $((_now - _stamp)) -ge "$SAMPLE_SECS" ] || [ "$_now" -lt "$_stamp" ]; then _due=1; fi ;;
+  esac
+  if [ "$_due" -eq 1 ]; then
+    _attempt_dir="$QUEUE_ROOT/sample-attempts"
+    _attempt="$_attempt_dir/${FM_HOME//[!A-Za-z0-9._-]/_}"
+    _last=
+    if [ -f "$_attempt" ]; then
+      read -r _last < "$_attempt" 2>/dev/null || _last=
+    fi
+    case "$_last" in
+      ''|*[!0-9]*|0?*) ;;
+      *) if [ "$_now" -ge "$_last" ] && [ $((_now - _last)) -lt "$SAMPLE_SECS" ]; then _due=0; fi ;;
+    esac
+  fi
+  if [ "$_due" -eq 1 ]; then
+    gate --sample >/dev/null 2>&1 || true
+    _stamp=
+    if [ -f "$QUEUE_ROOT/sample-stamp" ]; then
+      read -r _stamp < "$QUEUE_ROOT/sample-stamp" 2>/dev/null || _stamp=
+    fi
+    case "$_stamp" in
+      ''|*[!0-9]*|0?*) _stamp=0 ;;
+    esac
+    if [ "$_stamp" -lt "$_now" ] && mkdir -p "$_attempt_dir" 2>/dev/null \
+      && printf '%s\n' "$_now" > "$_attempt.$$" 2>/dev/null; then
+      mv -f "$_attempt.$$" "$_attempt" 2>/dev/null || rm -f "$_attempt.$$"
+    fi
+  fi
   _any=0
   for _entry in "$ENTRIES"/*.entry; do
     [ -e "$_entry" ] && { _any=1; break; }
@@ -221,13 +290,6 @@ fi
 die() {
   echo "fm-memory-queue: $1" >&2
   exit "${2:-1}"
-}
-
-now() {
-  case "${FM_MEMORY_QUEUE_TEST_NOW:-}" in
-    ''|*[!0-9]*) date +%s ;;
-    *) printf '%s\n' "$FM_MEMORY_QUEUE_TEST_NOW" ;;
-  esac
 }
 
 clean() {  # one line, no tabs
@@ -319,7 +381,7 @@ status_field() {  # <name>
 # leaves the fail-open defaults above (level unavailable counts as clear).
 read_status() {
   local value
-  STATUS_TEXT=$("$SCRIPT_DIR/fm-memory-gate.sh" --status --config "$CONFIG" 2>/dev/null) || STATUS_TEXT=
+  STATUS_TEXT=$(gate --status 2>/dev/null) || STATUS_TEXT=
   case "$STATUS_TEXT" in
     'FM_MEMORY_STATUS: '*) ;;
     *) STATUS_TEXT=; return 0 ;;

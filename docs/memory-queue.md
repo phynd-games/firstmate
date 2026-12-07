@@ -20,20 +20,34 @@ Nothing in this policy interrupts a worker that may be busy, removes a worker's 
 
 ## What "short on memory" means
 
-The check reads two kernel values and nothing else: macOS memory pressure and swap used.
-Either one refuses a new worker: pressure at `warn` or `critical`, or swap used above the swap limit.
-The swap limit scales with the workstation, as a percentage of physical RAM with a floor, so one default suits a 16 GB laptop and a 128 GB desktop alike.
-A second, lower figure, the resume threshold, decides when waiting work may start again.
+The check asks whether one more worker would leave this Mac short of real memory, not how much swap is in use.
+Swap used on macOS is a residue: memory pushed to disk during an earlier squeeze stays there long after the machine is healthy, and falls only as slowly as the kernel reclaims it.
+A swap figure therefore refuses work on a healthy machine and can read fine through a real squeeze.
+The check uses the kernel's own yardstick instead, the share of pageable memory that is still uncompressed, and refuses a new worker when any of these holds:
+
+- **Pressure**: macOS reports memory pressure at `warn` or `critical`.
+- **A recent squeeze**: the kernel pushed memory out to disk for lack of RAM within the last three minutes.
+- **Too little headroom**: after one more worker, less than 55 percent of memory would be left uncompressed.
+- **A hard limit**: the memory compressor, or the disk that holds swap, is close to full.
+- **A swap ceiling**: only when the local settings name one; by default swap used is reported and refuses nothing.
+
+A second, higher headroom figure of 65 percent decides when waiting work may start again.
+Each reading is optional: one that cannot be taken contributes nothing and never refuses a start.
 
 That gives three levels, reported by `bin/fm-memory-gate.sh --status`:
 
 | Level | Meaning | New request | Waiting requests |
 | --- | --- | --- | --- |
-| `clear` | Swap at or below the resume threshold and pressure normal | Starts, unless others are already waiting | May start after the settling period |
-| `tight` | Swap between the resume threshold and the limit | Starts, unless others are already waiting | Keep waiting |
-| `refuse` | Swap above the limit, or pressure `warn` or `critical` | Refused and queued | Keep waiting |
+| `clear` | None of the conditions below | Starts, unless others are already waiting | May start after the settling period |
+| `tight` | A start would pass, but headroom is under the resume figure, the compressor is within 20 points of its limit (when that limit is above 20), or swap is near a named ceiling | Starts, unless others are already waiting | Keep waiting |
+| `refuse` | Any of the five conditions above | Refused and queued | Keep waiting |
 
-On this 48 GB workstation the defaults work out to a limit of 19.2 GB of swap and a resume threshold of 16.3 GB.
+One more worker is budgeted at 2 GB and reserved at 1.25 times that, because on a busy machine room for new memory is made by compressing other memory rather than by dropping cache.
+The percentages scale with the workstation by themselves, so one default suits a 16 GB laptop and a 128 GB desktop alike.
+
+Two small machine-wide records make the readings trustworthy.
+A worker's memory cost takes a few minutes to show, so every start that is let through is recorded for three minutes and counted against the next one; without that, several homes starting workers at the same moment would each count the same free memory.
+A squeeze is detected by comparing kernel counters with an earlier reading, so the watcher's ordinary poll loop records one sample for the whole machine about every 30 seconds.
 
 ## No request is lost
 
@@ -66,10 +80,10 @@ The primary home's memory settings and working-hours window are inherited by its
 
 ## When waiting work starts
 
-Starting the moment a reading dips below the limit would start a worker, push memory back over the limit, and refuse the next one: a start-and-refuse loop.
+Starting the moment the readings first allow it would start a worker, use up the room it needed, and refuse the next one: a start-and-refuse loop.
 Three settings prevent that:
 
-- **The resume threshold** sits below the limit, so recovery has to be real before anything starts.
+- **The resume figure** asks for more headroom than a new start needs, so recovery has to be real before anything starts.
 - **The settling period** requires the level to stay `clear` for a while before the first start.
 - **The spacing period** separates consecutive starts, so one worker's memory cost is visible in the readings before the next is added.
 
@@ -133,14 +147,26 @@ Everything that existed before this policy still works:
 - `enabled=off` switches the check off; nothing is refused or held.
 - `queue=off` keeps the refusal but records nothing, the pre-queue behavior.
 - `reclaim=off` keeps the queue but never suggests or performs a stop.
+- `policy=swap` returns to the earlier rule, which refuses on memory pressure or on swap used above a limit scaled to physical RAM, and keeps neither record.
 - A reading that cannot be taken, a non-macOS host, or a queue that cannot be read never blocks a start.
 - Relaunches, second mate starts, and scout promotions are never checked or queued.
 
 ## Why these choices
 
-**Why scale the limit to RAM.**
-A fixed swap figure is wrong for most machines: generous on a small laptop and needlessly tight on a large desktop.
-A percentage of physical RAM with a floor adapts without configuration, and an explicit figure in the local settings always wins for a captain who knows their machine.
+**Why not swap used.**
+Swap used describes the past: it rises during a squeeze and then stays, so it held back work on a healthy machine while a real, short squeeze could pass between two readings unnoticed.
+The uncompressed share is what the kernel itself uses to declare pressure, so reading it gives the same verdict earlier, and the recent-squeeze latch covers a surge that has just passed.
+
+**Why count recent starts.**
+The readings lag a start by minutes, so a rule that looked only at the readings would let a burst of starts through on the same free memory.
+The record is deliberately simple: a start that is let through and then fails for another reason still counts for three minutes, which only makes the next check slightly more careful.
+
+**Why the earlier rule stays available.**
+The headroom figures rest on measurements from one workstation, so a captain whose machine behaves differently can return to the swap rule with one setting while the figures are tuned.
+
+**What the check cannot do.**
+It decides only whether to add a worker.
+A surge caused by work that is already running is not prevented by any admission rule; the check keeps new work from being added on top of it.
 
 **Why a queue outside any one home.**
 A per-home queue could not order work across homes or stop two homes from starting workers into the same recovering memory at once.
@@ -158,7 +184,7 @@ A wrong stop costs real work, while a missed stop only costs waiting time, so ev
 
 ## Verification
 
-- `tests/fm-memory-queue.test.sh` - durability across restart and a killed start, concurrent homes, ordering, the settling and spacing rules, the once-only messages, the stuck alert, and every reason a worker is not stopped.
-- `tests/fm-spawn-memory-gate.test.sh` - the readings and limits, and a refused start being queued and replayed through the real start command.
+- `tests/fm-memory-queue.test.sh` - durability across restart and a killed start, concurrent homes, ordering, the settling and spacing rules, the machine-wide memory sample, a squeeze holding waiting work, the once-only messages, the stuck alert, and every reason a worker is not stopped.
+- `tests/fm-spawn-memory-gate.test.sh` - each condition that refuses, missing readings, the counting of recent starts, the sample record, the earlier swap rule, and a refused start being queued and replayed through the real start command.
 - `tests/fm-control-if-idle.test.sh` - the idle-only stop against the real control path, and a stopped worker resuming.
 - `tests/fm-autonomous-mode.test.sh` - the working-hours window, its boundaries, daylight-saving changes, and the local settings.
