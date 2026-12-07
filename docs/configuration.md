@@ -29,15 +29,17 @@ Ordinary dead-direct-report recovery is owned by `stuck-crewmate-recovery`, whil
 
 A fresh ship worker or scout is refused when this Mac is already short on memory, and the refused request is queued so it starts on its own once memory recovers.
 [memory-queue.md](memory-queue.md) owns the policy and its reasoning; this section owns the settings.
-The check trips when macOS memory pressure is `warn` or `critical`, or when swap used is above the swap limit.
-It reads two kernel values read-only, adds milliseconds to a start, and runs before any backlog transition, local copy, or endpoint exists, so a refused task stays queued in the backlog.
+The check trips when one more worker would leave too little uncompressed memory, when macOS memory pressure is `warn` or `critical`, when the kernel was pushing memory out to disk in the last few minutes, or when the memory compressor or the swap disk is close to full.
+It reads a handful of kernel values read-only and runs before any backlog transition, local copy, or endpoint exists, so a refused task stays queued in the backlog.
 `--relaunch`, recovery relaunches, secondmate spawns, and scout promotion are never gated or queued.
-On a reading failure or a non-macOS host the start proceeds with a one-line note on stderr.
-A refusal prints one plain paragraph naming the readings, the limit, and the override, then exactly one machine-readable line on stderr:
+A reading that cannot be taken never refuses a start; when one is missing, or on a non-macOS host, the start proceeds with a one-line note on stderr.
+A refusal prints one plain paragraph naming every condition that held and the override, then exactly one machine-readable line on stderr:
 
 ```text
-FM_SPAWN_MEMORY_REFUSED: task=<id> swap_used_gb=<n> limit_gb=<n> pressure=<normal|warn|critical|unknown>
+FM_SPAWN_MEMORY_REFUSED: task=<id> swap_used_gb=<n|unknown> limit_gb=<n|none> pressure=<normal|warn|critical|unknown> reason=<pressure|squeeze|headroom|capacity|swap> avail_ratio=<n|unknown>
 ```
+
+`reason` is the first condition that refused, and `avail_ratio` is the share of memory that is still uncompressed.
 
 It is followed by one line saying what became of the request: `FM_SPAWN_MEMORY_QUEUED:` when it was recorded in the waiting-on-memory queue, `FM_SPAWN_MEMORY_NOT_QUEUED:` when the queue is switched off, or `FM_SPAWN_MEMORY_QUEUE_FAILED:` when it could not be recorded.
 A start that passes the check while other requests are still waiting is queued behind them, with the `FM_SPAWN_MEMORY_QUEUED:` line and no refusal line.
@@ -53,9 +55,19 @@ Each line is `key=value`; blank lines and `#` comments are ignored, and a malfor
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `on` | `off` switches the check off: nothing is refused, queued, or held. |
-| `swap-limit-ram-percent` | `40` | The swap limit as a percentage of physical RAM (`hw.memsize`), any positive number. |
-| `swap-limit-gb` | none | A fixed swap limit in GB, any positive number, for a captain who prefers one figure to a percentage. |
-| `resume-percent` | `85` | The resume threshold as a percentage of the swap limit, 1 to 100: waiting work starts only at or below it. |
+| `policy` | `headroom` | Which rule decides: `headroom`, or `swap` for the earlier rule described below the table. |
+| `worker-budget-gb` | `2` | What one more worker is assumed to cost in GB, any positive number; each start reserves 1.25 times this. |
+| `headroom-refuse-percent` | `55` | A start is refused when less than this share of memory would stay uncompressed after it, 1 to 99. |
+| `headroom-resume-percent` | `65` | Waiting work starts only at or above this share, 1 to 100; a figure below the refuse figure is raised to it. |
+| `settle-secs` | `180` | How long a start that was let through keeps counting against the next one. |
+| `pressure-latch-secs` | `180` | How long a start stays refused after the kernel last pushed memory out to disk. |
+| `swapout-refuse-ram-percent-per-min` | `0.25` | The rate of swap-outs, as a percentage of physical RAM per minute, that counts as such a squeeze, any positive number. |
+| `compressor-space-refuse-percent` | `80` | A start is refused when the memory compressor's space is at least this full, 1 to 100. |
+| `disk-free-min-gb` | the larger of 10 and 20 percent of RAM | A start is refused when the swap disk has less free space than this, any positive number. |
+| `sample-keep-days` | `14` | How long the memory samples are kept, at least 1. |
+| `swap-limit-ram-percent` | none, or `40` under `policy=swap` | A swap ceiling as a percentage of physical RAM (`hw.memsize`), any positive number. |
+| `swap-limit-gb` | none | A fixed swap ceiling in GB, any positive number, for a captain who prefers one figure to a percentage. |
+| `resume-percent` | `85` | The resume threshold as a percentage of the swap ceiling, 1 to 100: waiting work starts only at or below it. |
 | `queue` | `on` | `off` keeps the refusal but records nothing; requests already queued still start in their turn. |
 | `resume-dwell-secs` | `120` | How long the level must stay clear before waiting work starts. |
 | `dispatch-spacing-secs` | `90` | The minimum gap between two queued starts. |
@@ -64,15 +76,15 @@ Each line is `key=value`; blank lines and `#` comments are ignored, and a malfor
 | `reclaim-after-secs` | `300` | How long work must have waited before idle workers are considered for stopping. |
 | `reclaim-batch` | `2` | The most workers one autonomous round stops, at least 1. |
 
-The swap limit resolves in this order: an explicit `swap-limit-ram-percent`, then an explicit `swap-limit-gb`, then the built-in 40 percent of physical RAM.
-The built-in limit never drops below 4 GB.
+Under the default `policy=headroom`, swap used refuses a start only when `swap-limit-ram-percent` or `swap-limit-gb` names a ceiling; with neither set it is reported and nothing more.
+Under `policy=swap` the check reads only memory pressure and swap used, and the swap limit always exists: an explicit `swap-limit-ram-percent`, then an explicit `swap-limit-gb`, then the built-in 40 percent of physical RAM.
+That built-in limit never drops below 4 GB, which gives 6.4 GB on a 16 GB machine, 19.2 GB on a 48 GB machine, and 51.2 GB on a 128 GB machine.
 When physical RAM cannot be read, an explicit `swap-limit-gb` applies if one is set and otherwise a fixed 20 GB applies, and a note says so.
-For example, the defaults give a 6.4 GB limit on a 16 GB machine, 19.2 GB on a 48 GB machine, and 51.2 GB on a 128 GB machine.
 
 The primary home's file is inherited by its secondmate homes, because every home on the machine shares one queue and one set of thresholds must decide for all of them.
 Which mode decides whether an idle worker is stopped automatically is owned by "Autonomous mode" below.
 `bin/fm-memory-gate.sh`'s header owns the exact signals, exit codes, the `--status` line, and the `FM_MEMORY_GATE_TEST_*` readings that tests inject.
-The queue itself lives outside any home, at `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/memory-queue` unless `FM_MEMORY_QUEUE_ROOT` names another directory.
+The queue itself lives outside any home, at `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/memory-queue` unless `FM_MEMORY_QUEUE_ROOT` names another directory, and the check's memory samples and its record of recent starts live there too.
 
 ## Autonomous mode (config/autonomous-mode)
 

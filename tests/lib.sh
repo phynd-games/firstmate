@@ -82,15 +82,25 @@ fm_test_pid_identity() {
 FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") || return 1
 
 # Every firstmate home on a machine shares one waiting-on-memory queue under the
-# user's state directory (bin/fm-memory-queue.sh). A test must never read or
-# write the real one, so each test process gets its own empty queue root. It
-# also gets healthy memory readings unless it injects its own, so this machine's
-# real memory state can neither refuse a fixture spawn nor queue one.
+# user's state directory (bin/fm-memory-queue.sh), which also holds the memory
+# check's sample and admission records. A test must never read or write the
+# real one, so each test process gets its own empty queue root. It also gets
+# healthy memory readings unless it injects its own, so this machine's real
+# memory state can neither refuse a fixture spawn nor queue one. The
+# uncompressed figure is far beyond any real machine on purpose: every fixture
+# spawn that is let through is recorded as a recent start, and no number of
+# them in one test process may add up to a refusal.
 FM_MEMORY_QUEUE_ROOT="${TMPDIR:-/tmp}/.fm-test-memory-queue.$$"
 export FM_MEMORY_QUEUE_ROOT
 printf '%s\n' "$FM_MEMORY_QUEUE_ROOT" >> "$FM_TEST_CLEANUP_REGISTRY"
 export FM_MEMORY_GATE_TEST_SWAP_USED_MB="${FM_MEMORY_GATE_TEST_SWAP_USED_MB:-0}"
 export FM_MEMORY_GATE_TEST_PRESSURE="${FM_MEMORY_GATE_TEST_PRESSURE:-normal}"
+export FM_MEMORY_GATE_TEST_UNCOMPRESSED_MB="${FM_MEMORY_GATE_TEST_UNCOMPRESSED_MB:-100000000}"
+export FM_MEMORY_GATE_TEST_COMPRESSOR_MB="${FM_MEMORY_GATE_TEST_COMPRESSOR_MB:-1000}"
+export FM_MEMORY_GATE_TEST_SWAP_CROSSINGS="${FM_MEMORY_GATE_TEST_SWAP_CROSSINGS:-0}"
+export FM_MEMORY_GATE_TEST_SWAPOUT_MB="${FM_MEMORY_GATE_TEST_SWAPOUT_MB:-0}"
+export FM_MEMORY_GATE_TEST_SEG_PERCENT="${FM_MEMORY_GATE_TEST_SEG_PERCENT:-10}"
+export FM_MEMORY_GATE_TEST_DISK_FREE_MB="${FM_MEMORY_GATE_TEST_DISK_FREE_MB:-200000}"
 
 fm_test_cleanup() {
   local d

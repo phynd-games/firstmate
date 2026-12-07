@@ -20,10 +20,14 @@ Q="$ROOT/bin/fm-memory-queue.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 TMP_ROOT=$(fm_test_tmproot fm-memory-queue)
 REFUSED=75
-RAM=51539607552           # 48 GiB: limit 19.2 GB, resume 16.3 GB
-CLEAR=1000                # MB of swap: below the resume threshold
-TIGHT=18000               # between the resume threshold and the limit
-SHORT=30000               # above the limit
+RAM=51539607552           # 48 GiB
+# A memory level is injected as MB of compressed memory out of TOTAL_MB in use.
+# One more worker (2 GB, reserved at 1.25x) must leave 55% uncompressed for a
+# start to pass and 65% for waiting work to resume.
+TOTAL_MB=40000
+CLEAR=1000                # 91% would be left: waiting work resumes
+TIGHT=13500               # 59% would be left: a start passes, waiting work waits
+SHORT=30000               # 18% would be left: a start is refused
 # America/Los_Angeles, Friday: the second working hours begin, and the one before.
 WORK_HOURS_BEGIN=1796401800
 BEFORE_WORK_HOURS=1796401799
@@ -100,21 +104,40 @@ new_home() {
   printf '%s\n' "$home"
 }
 
-# q <home> <swap-mb> <now|real> <args...>: one queue command against the
+# level_envs <compressed-mb>: the memory readings for that level, one per line.
+# Everything but the compressed share reads healthy and never changes, except
+# that a case may set CROSSINGS to move the kernel's swap-threshold counter.
+level_envs() {
+  printf '%s\n' "FM_MEMORY_GATE_TEST_OS=Darwin" "FM_MEMORY_GATE_TEST_MEMSIZE_BYTES=$RAM" \
+    "FM_MEMORY_GATE_TEST_UNCOMPRESSED_MB=$((TOTAL_MB - $1))" "FM_MEMORY_GATE_TEST_COMPRESSOR_MB=$1" \
+    "FM_MEMORY_GATE_TEST_SWAP_USED_MB=0" "FM_MEMORY_GATE_TEST_SWAP_CROSSINGS=${CROSSINGS:-0}" \
+    "FM_MEMORY_GATE_TEST_SWAPOUT_MB=0" "FM_MEMORY_GATE_TEST_SEG_PERCENT=10" \
+    "FM_MEMORY_GATE_TEST_DISK_FREE_MB=200000"
+}
+
+# q <home> <compressed-mb> <now|real> <args...>: one queue command against the
 # world's queue. Combined output lands in $out and the status in $rc.
 q() {
-  local home=$1 swap=$2 now=$3
-  local envs
+  local home=$1 level=$2 now=$3
+  local envs line
   shift 3
   envs=("FM_HOME=$home" "FM_MEMORY_QUEUE_ROOT=$QROOT" "STUB=$STUB"
-    "FM_MEMORY_GATE_TEST_OS=Darwin" "FM_MEMORY_GATE_TEST_MEMSIZE_BYTES=$RAM"
-    "FM_MEMORY_GATE_TEST_SWAP_USED_MB=$swap" "FM_MEMORY_GATE_TEST_PRESSURE=$PRESSURE"
+    "FM_MEMORY_GATE_TEST_PRESSURE=$PRESSURE"
     "FM_AUTONOMOUS_MODE_TEST_NOW=$MODE_EPOCH"
     "FM_MEMORY_QUEUE_TEST_SPAWN=$STUB/spawn" "FM_MEMORY_QUEUE_TEST_CONTROL=$STUB/control"
     "FM_MEMORY_QUEUE_TEST_CREW_STATE=$STUB/crew-state")
+  while IFS= read -r line; do envs+=("$line"); done < <(level_envs "$level")
   [ "$now" = real ] || envs+=("FM_MEMORY_QUEUE_TEST_NOW=$now")
   rc=0
   out=$(env "${envs[@]}" "$Q" "$@" 2>&1) || rc=$?
+}
+
+# queue_files: every name in the world's queue directory, sorted, space-ended.
+queue_files() {
+  local f
+  for f in "$QROOT"/.[!.]* "$QROOT"/*; do
+    [ ! -e "$f" ] || printf '%s ' "${f##*/}"
+  done
 }
 
 # enqueue <home> <now> <id> [spawn args...]: a refused start joins the queue.
@@ -391,19 +414,19 @@ test_work_starts_only_after_memory_stays_recovered() {
   enqueue "$home" 1010 beta
   q "$home" "$TIGHT" 2000 tick --now
   q "$home" "$TIGHT" 2200 tick --now
-  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "swap between the resume threshold and the limit must not start work"
+  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "memory that would pass a start but not resume waiting work must not start work"
   q "$home" "$TIGHT" 2201 dispatch
-  assert_contains "$out" 'result=none task=alpha reason=not-ready' "dispatch must refuse while memory is only just under the limit"
+  assert_contains "$out" 'result=none task=alpha reason=not-ready' "dispatch must refuse while memory has only just enough room for a start"
   PRESSURE=warn
   q "$home" "$CLEAR" 2300 tick --now
   q "$home" "$CLEAR" 2500 tick --now
-  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "memory pressure must hold queued work even with low swap"
+  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "memory pressure must hold queued work even with plenty of memory left"
   PRESSURE=normal
   q "$home" "$CLEAR" 3000 tick --now
   q "$home" "$TIGHT" 3060 tick --now
   q "$home" "$CLEAR" 3100 tick --now
   q "$home" "$CLEAR" 3219 tick --now
-  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "a dip back above the resume threshold must restart the wait"
+  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "a dip back to barely enough memory must restart the wait"
   q "$home" "$CLEAR" 3219 dispatch
   assert_contains "$out" 'reason=not-ready' "dispatch must refuse before memory has stayed recovered long enough"
   [ -z "$(started)" ] || fail "nothing may start before memory has stayed recovered"
@@ -419,7 +442,7 @@ test_work_starts_only_after_memory_stays_recovered() {
   q "$home" "$CLEAR" 3311 tick --now
   q "$home" "$CLEAR" 3312 dispatch
   assert_contains "$out" 'result=started task=beta remaining=0' "the second request starts after the spacing period"
-  pass "queued work starts only after memory stays under the resume threshold, one start per spacing period"
+  pass "queued work starts only after memory stays recovered, one start per spacing period"
 }
 
 test_memory_short_again_at_start_keeps_the_request() {
@@ -460,6 +483,76 @@ test_tick_runs_on_its_own_cadence() {
   pass "the watcher's tick takes a reading at most once per cadence window"
 }
 
+# --- the memory sample the check compares against ------------------------------
+
+sample_count() {
+  local n=0
+  [ ! -f "$QROOT/samples" ] || n=$(wc -l < "$QROOT/samples" | tr -d ' ')
+  printf '%s\n' "$n"
+}
+
+test_tick_keeps_one_memory_sample_for_the_whole_machine() {
+  local main other
+  new_world sample
+  main=$(new_home main)
+  other=$(new_home other)
+  # Nothing is queued anywhere: the sample is still taken.
+  q "$main" "$CLEAR" 1000 tick
+  [ "$(sample_count)" = 1 ] || fail "the first tick should take a sample"
+  q "$other" "$CLEAR" 1010 tick
+  q "$main" "$CLEAR" 1029 tick
+  [ "$(sample_count)" = 1 ] || fail "no home may sample again inside the sample interval"
+  q "$other" "$CLEAR" 1030 tick
+  [ "$(sample_count)" = 2 ] || fail "whichever home ticks first after the interval takes the next sample"
+  q "$main" "$CLEAR" 1031 tick
+  [ "$(sample_count)" = 2 ] || fail "the other home must see that sample and not repeat it"
+  # A clock that went backwards must not stop sampling.
+  q "$main" "$CLEAR" 500 tick
+  [ "$(sample_count)" = 3 ] || fail "a stamp from the future should be replaced, not waited out"
+  # A damaged stamp is replaced rather than trusted.
+  printf 'soon\n' > "$QROOT/sample-stamp"
+  q "$main" "$CLEAR" 501 tick
+  [ "$(sample_count)" = 4 ] || fail "an unreadable stamp should not stop sampling"
+  printf '0988\n' > "$QROOT/sample-stamp"
+  q "$main" "$CLEAR" 502 tick
+  expect_code 0 "$rc" "a stamp with a leading zero must not break the tick"$'\n'"$out"
+  [ -z "$out" ] || fail "a stamp with a leading zero must not make the tick complain: $out"
+  [ "$(sample_count)" = 5 ] || fail "a stamp with a leading zero should be replaced"
+  assert_absent "$QROOT/entries" "sampling must not create the queue itself"
+  assert_absent "$main/state/.wake-queue" "sampling must not wake firstmate"
+  # Under the fallback rule nothing compares samples, so none is taken.
+  new_world sample-swap
+  main=$(new_home main)
+  printf 'policy=swap\n' > "$main/config/memory-gate"
+  q "$main" "$CLEAR" 1000 tick
+  assert_absent "$QROOT" "policy=swap must leave no sample behind"
+  pass "the watcher's tick keeps one memory sample for the whole machine, about every 30 s"
+}
+
+test_squeeze_caught_by_the_samples_holds_queued_work() {
+  local home
+  new_world squeeze
+  home=$(new_home main)
+  enqueue "$home" 1000 alpha
+  q "$home" "$CLEAR" 1100 tick --now
+  # The kernel pushed memory out to disk between these two ticks.
+  CROSSINGS=1 q "$home" "$CLEAR" 1130 tick --now
+  CROSSINGS=1 q "$home" "$CLEAR" 1250 tick --now
+  CROSSINGS=1 q "$home" "$CLEAR" 1309 tick --now
+  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] \
+    || fail "queued work must not start while a squeeze is still settling, however much memory reads free"
+  CROSSINGS=1 q "$home" "$CLEAR" 1309 dispatch
+  assert_contains "$out" 'reason=not-ready' "dispatch must refuse while the squeeze is settling"
+  # 180 s after the squeeze the level is clear, and the recovery wait starts there.
+  CROSSINGS=1 q "$home" "$CLEAR" 1310 tick --now
+  CROSSINGS=1 q "$home" "$CLEAR" 1429 tick --now
+  [ "$(wake_count "$home" 'memory-queue ready:')" = 0 ] || fail "the recovery wait should be measured from when the squeeze settled"
+  CROSSINGS=1 q "$home" "$CLEAR" 1430 tick --now
+  [ "$(wake_count "$home" 'memory-queue ready: memory has recovered and alpha is next')" = 1 ] \
+    || fail "queued work should be offered once the squeeze has settled and memory has stayed recovered"
+  pass "a squeeze the samples caught holds queued work until it has settled"
+}
+
 # --- fail-open and switches ----------------------------------------------------
 
 test_empty_queue_costs_nothing_and_says_nothing() {
@@ -469,13 +562,14 @@ test_empty_queue_costs_nothing_and_says_nothing() {
   q "$home" "$SHORT" 1000 tick
   expect_code 0 "$rc" "a tick with nothing queued should succeed"
   [ -z "$out" ] || fail "a tick with nothing queued must print nothing, got: $out"
-  assert_absent "$QROOT" "a tick with nothing queued must not create the queue"
+  [ "$(queue_files)" = 'sample-stamp samples ' ] \
+    || fail "a tick with nothing queued may leave only the memory sample behind: $(queue_files)"
   assert_absent "$home/state/.wake-queue" "a tick with nothing queued must not wake firstmate"
   q "$home" "$CLEAR" 1000 should-wait --task alpha
   expect_code 0 "$rc" "nothing queued means nothing to wait behind"
   q "$home" "$CLEAR" 1000 dispatch
   assert_contains "$out" 'result=none reason=nothing-is-waiting remaining=0' "dispatch with nothing queued reports that"
-  pass "an empty queue is silent, creates nothing, and never holds a start"
+  pass "an empty queue is silent, keeps only the memory sample, and never holds a start"
 }
 
 test_unusable_queue_never_blocks_a_start() {
@@ -821,7 +915,8 @@ SH
   outfile="$WORLD/watch.out"
   PATH="$fake:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_MEMORY_QUEUE_ROOT="$QROOT" \
     FM_MEMORY_GATE_TEST_OS=Darwin FM_MEMORY_GATE_TEST_MEMSIZE_BYTES="$RAM" \
-    FM_MEMORY_GATE_TEST_SWAP_USED_MB="$CLEAR" FM_MEMORY_GATE_TEST_PRESSURE=normal \
+    FM_MEMORY_GATE_TEST_UNCOMPRESSED_MB="$((TOTAL_MB - CLEAR))" FM_MEMORY_GATE_TEST_COMPRESSOR_MB="$CLEAR" \
+    FM_MEMORY_GATE_TEST_SWAP_USED_MB=0 FM_MEMORY_GATE_TEST_PRESSURE=normal \
     FM_MEMORY_QUEUE_TICK_SECS=0 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     "$WATCH" > "$outfile" 2>&1 &
   pid=$!
@@ -1119,6 +1214,8 @@ test_new_request_waits_behind_queued_ones
 test_work_starts_only_after_memory_stays_recovered
 test_memory_short_again_at_start_keeps_the_request
 test_tick_runs_on_its_own_cadence
+test_tick_keeps_one_memory_sample_for_the_whole_machine
+test_squeeze_caught_by_the_samples_holds_queued_work
 test_empty_queue_costs_nothing_and_says_nothing
 test_unusable_queue_never_blocks_a_start
 test_queue_off_stops_new_entries_only
