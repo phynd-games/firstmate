@@ -1,0 +1,72 @@
+## 0. Real readings on this macOS host (default policy=headroom, nothing pinned)
+$ bin/fm-memory-gate.sh --status
+FM_MEMORY_STATUS: level=clear swap_used_gb=5.6 limit_gb=none resume_gb=none pressure=normal queue=on dwell_secs=120 spacing_secs=90 stuck_secs=3600 reclaim=on reclaim_after_secs=300 reclaim_batch=2 policy=headroom reason=none avail_ratio=0.84 projected_ratio=0.78 budget_gb=2 settling=0 squeeze_age_secs=unknown seg_percent=13 disk_free_gb=167.1
+
+$ bin/fm-memory-gate.sh --sample; cat samples
+1796668349 5545 112400 35286 6519
+
+## 1. Swap high (30 GB) but memory recovered: headroom default ADMITS; policy=swap fallback REFUSES
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=30720 UNCOMPRESSED_MB=40000 COMPRESSOR_MB=4000 bin/fm-memory-gate.sh --task demo
+[exit 0]
+
+(config/memory-gate: policy=swap)
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=30720 UNCOMPRESSED_MB=40000 COMPRESSOR_MB=4000 bin/fm-memory-gate.sh --task demo
+Not starting a new worker: swap used is 30 GB (limit 19.2 GB), memory pressure is normal. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo swap_used_gb=30 limit_gb=19.2 pressure=normal reason=swap avail_ratio=unknown
+[exit 75]
+
+(records written under policy=swap:)
+ls: /var/folders/tj/v9x_1zz90tz__h2y0wptbrd00000gn/T/tmp.zjLRG1wELq/root: No such file or directory
+
+## 2. Swap zero but little uncompressed memory left: headroom REFUSES
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=0 UNCOMPRESSED_MB=12000 COMPRESSOR_MB=20000 bin/fm-memory-gate.sh --task demo
+Not starting a new worker: one more worker would leave too little uncompressed memory (37% now, 29% after, needs 55%). Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo swap_used_gb=0 limit_gb=none pressure=normal reason=headroom avail_ratio=0.37
+[exit 75]
+
+## 3. Pressure warn refuses
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=warn SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=0 UNCOMPRESSED_MB=40000 COMPRESSOR_MB=4000 bin/fm-memory-gate.sh --task demo
+Not starting a new worker: macOS reports memory pressure is warn. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo swap_used_gb=0 limit_gb=none pressure=warn reason=pressure avail_ratio=0.90
+[exit 75]
+
+## 4. Squeeze: crossings counter rises between two samples 60 s apart -> refused (latched)
+(sample at t=1000000, crossings=10)
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=12 SWAPOUT_MB=100 NOW=1000060 UNCOMPRESSED_MB=40000 COMPRESSOR_MB=4000 SWAP_USED_MB=0 bin/fm-memory-gate.sh --task demo
+Not starting a new worker: this Mac was pushing memory out to disk 0s ago and has not settled for 180s yet. Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo swap_used_gb=0 limit_gb=none pressure=normal reason=squeeze avail_ratio=0.90
+[exit 75]
+
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=12 SWAPOUT_MB=100 NOW=1000150 UNCOMPRESSED_MB=40000 COMPRESSOR_MB=4000 SWAP_USED_MB=0 bin/fm-memory-gate.sh --status
+FM_MEMORY_STATUS: level=clear swap_used_gb=0 limit_gb=none resume_gb=none pressure=normal queue=on dwell_secs=120 spacing_secs=90 stuck_secs=3600 reclaim=on reclaim_after_secs=300 reclaim_batch=2 policy=headroom reason=none avail_ratio=0.90 projected_ratio=0.85 budget_gb=2 settling=0 squeeze_age_secs=unknown seg_percent=30 disk_free_gb=195.3
+
+## 5. Every reading unreadable never refuses
+$ OS=Darwin PRESSURE=unreadable SWAP_USED_MB=unreadable MEMSIZE_BYTES=unreadable UNCOMPRESSED_MB=unreadable COMPRESSOR_MB=unreadable SWAP_CROSSINGS=unreadable SWAPOUT_MB=unreadable SEG_PERCENT=unreadable DISK_FREE_MB=unreadable bin/fm-memory-gate.sh --task demo
+note: memory check could not read memory pressure or memory use; starting anyway
+[exit 0]
+
+## 6. Settling starts: two --reserve calls from other homes tip the same machine into refusal
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=0 UNCOMPRESSED_MB=26000 COMPRESSOR_MB=14000 bin/fm-memory-gate.sh --status
+FM_MEMORY_STATUS: level=tight swap_used_gb=0 limit_gb=none resume_gb=none pressure=normal queue=on dwell_secs=120 spacing_secs=90 stuck_secs=3600 reclaim=on reclaim_after_secs=300 reclaim_batch=2 policy=headroom reason=headroom avail_ratio=0.65 projected_ratio=0.58 budget_gb=2 settling=0 squeeze_age_secs=unknown seg_percent=30 disk_free_gb=195.3
+
+$ cat admissions
+1796668350	/var/folders/tj/v9x_1zz90tz__h2y0wptbrd00000gn/T/tmp.zjLRG1wELq/homea	a
+1796668350	/var/folders/tj/v9x_1zz90tz__h2y0wptbrd00000gn/T/tmp.zjLRG1wELq/homeb	b
+
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=0 UNCOMPRESSED_MB=26000 COMPRESSOR_MB=14000 bin/fm-memory-gate.sh --status
+FM_MEMORY_STATUS: level=refuse swap_used_gb=0 limit_gb=none resume_gb=none pressure=normal queue=on dwell_secs=120 spacing_secs=90 stuck_secs=3600 reclaim=on reclaim_after_secs=300 reclaim_batch=2 policy=headroom reason=headroom avail_ratio=0.65 projected_ratio=0.45 budget_gb=2 settling=2 squeeze_age_secs=unknown seg_percent=30 disk_free_gb=195.3
+
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=normal SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=0 UNCOMPRESSED_MB=26000 COMPRESSOR_MB=14000 bin/fm-memory-gate.sh --task demo
+Not starting a new worker: one more worker and the 2 just started would leave too little uncompressed memory (65% now, 45% after, needs 55%). Start it anyway with --skip-memory-check, or free memory first.
+FM_SPAWN_MEMORY_REFUSED: task=demo swap_used_gb=0 limit_gb=none pressure=normal reason=headroom avail_ratio=0.65
+[exit 75]
+
+## 7. Escape hatches under critical pressure
+$ PRESSURE=critical bin/fm-memory-gate.sh --task demo --skip
+note: memory check skipped (--skip-memory-check)
+[exit 0]
+
+(config/memory-gate: enabled=off)
+$ OS=Darwin MEMSIZE_BYTES=51539607552 PRESSURE=critical SEG_PERCENT=30 DISK_FREE_MB=200000 SWAP_CROSSINGS=10 SWAPOUT_MB=100 SWAP_USED_MB=0 UNCOMPRESSED_MB=40000 COMPRESSOR_MB=4000 bin/fm-memory-gate.sh --task demo
+[exit 0]
+

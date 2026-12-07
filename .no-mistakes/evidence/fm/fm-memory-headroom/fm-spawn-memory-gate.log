@@ -1,0 +1,41 @@
+ok - healthy readings let the start proceed with no output, whatever swap holds
+ok - a start is refused when one more worker would leave too little uncompressed memory
+ok - memory pressure warn or critical refuses on its own
+ok - a squeeze refuses new starts until the settle time has passed
+ok - a burst of swap-outs for lack of RAM is a squeeze, with a threshold that scales with RAM
+ok - a squeeze is only called from two readings close enough to compare
+ok - a nearly full compressor or swap disk refuses a start
+ok - swap refuses only above a ceiling set in config/memory-gate
+ok - a refusal names every rule that holds and reports the first as its reason
+ok - a reading that cannot be taken never refuses a start, and one that can still does
+ok - the skip flag and enabled=off start the worker despite tripping readings
+ok - config/memory-gate sets the worker budget and the headroom figures, and a bad line is ignored loudly
+ok - --status reports clear, tight, refuse, off, or unavailable in one line and never refuses
+ok - --status carries the resolved queue settings, and an invalid one keeps its default
+ok - starts let through are counted until they have had time to show in the readings
+ok - --reserve and --sample write nothing under policy=swap, with the check off, or off macOS, and never fail
+ok - --sample records the kernel counters, and the next check compares against them
+ok - samples older than sample-keep-days are dropped about once a day
+ok - the gate writes its records where the queue looks for them
+ok - policy=swap refuses above the swap limit with the plain message, the machine line, and exit 75
+ok - policy=swap: memory pressure warn or critical refuses on its own
+ok - policy=swap: config/memory-gate changes the threshold, and a bad line is ignored loudly
+ok - policy=swap: the built-in limit is 40% of physical RAM, never below 4 GB, and 20 GB when RAM cannot be read
+ok - policy=swap: config/memory-gate can set the limit in GB or as a percentage of RAM, per workstation
+ok - policy=swap: --status reports clear, tight, refuse, or unavailable from swap and pressure
+ok - policy=swap: a reading failure proceeds with a one-line note
+ok - real readings parse on this host (exit 0)
+ok - a refused ship or scout spawn creates no worker and leaves the backlog item queued
+ok - a refused spawn is queued once and later started with exactly its original arguments
+ok - a queued request restarts through the real spawn path and is never lost when that start fails
+ok - a new spawn joins the queue behind waiting work, and --skip-memory-check still starts at once
+ok - queue=off and an unusable queue are reported plainly and never block a healthy start
+ok - healthy readings leave a spawn on its ordinary path
+ok - the skip flag and config/memory-gate override the gate through fm-spawn
+ok - a gate script failure other than a refusal lets the spawn proceed with one note
+ok - each start that is let through, checked or skipped, counts against the next one
+ok - --relaunch and --secondmate spawns are never gated or queued
+ok - a refused batch queues each pair as its own request, and the skip flag reaches every pair
+ok - the flag, the machine lines, and the exit code are documented in --help
+# all fm-spawn-memory-gate tests passed
+bash tests/fm-spawn-memory-gate.test.sh  9.17s user 18.11s system 31% cpu 1:25.26 total
