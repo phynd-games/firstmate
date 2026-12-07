@@ -3,7 +3,7 @@
 # lifecycle verbs addressed to an exact task id.
 #
 # Usage: fm-control.sh <task-id> interrupt
-#        fm-control.sh <task-id> exit
+#        fm-control.sh <task-id> exit [--if-idle [--dry-run]]
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>]
 #                                         (--note <text> | --note-file <path>)
@@ -32,6 +32,14 @@
 #              the backend's recovery-grade classifier reports the agent gone.
 #              Already-stopped success follows the settlement boundary in
 #              docs/launch-records.md ("What the obligation does").
+#              --if-idle stops the agent ONLY when its activity reads exactly
+#              idle: a busy or unreadable agent is refused with exit code 3,
+#              and receives no interrupt and no bytes. It exists for callers
+#              that may never disturb work in progress, such as memory reclaim
+#              (bin/fm-memory-queue.sh). --dry-run, valid only with --if-idle,
+#              runs the same checks and prints `would-stop` instead of
+#              stopping, so the answer to "may this agent be stopped without
+#              interrupting it" has one owner.
 #   relaunch   Transactionally replace the running agent with a new one, in the
 #              SAME endpoint and SAME worktree, on the same or a newly chosen
 #              harness/model/effort - so switching harness is one ordinary use
@@ -198,6 +206,8 @@ MODEL_SET=0
 EFFORT_SET=0
 NOTE=
 NOTE_SET=0
+IF_IDLE=0
+DRY_RUN=0
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -227,6 +237,8 @@ for control_arg in "$@"; do
     --effort=*) NEW_EFFORT=${control_arg#--effort=}; EFFORT_SET=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
+    --if-idle) IF_IDLE=1 ;;
+    --dry-run) DRY_RUN=1 ;;
     --note-file) control_want_value=note_file ;;
     --note-file=*)
       [ -f "${control_arg#--note-file=}" ] || die "--note-file '${control_arg#--note-file=}' is not a readable file"
@@ -245,6 +257,10 @@ if [ "$VERB" != relaunch ]; then
   [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
     || die "--harness, --model, --effort, and --note apply to 'relaunch' only"
 fi
+if [ "$VERB" != exit ]; then
+  [ "$IF_IDLE" = 0 ] && [ "$DRY_RUN" = 0 ] || die "--if-idle and --dry-run apply to 'exit' only"
+fi
+[ "$DRY_RUN" = 0 ] || [ "$IF_IDLE" = 1 ] || die "--dry-run is valid only with --if-idle"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
 [ "$EFFORT_SET" = 0 ] || [ -n "$NEW_EFFORT" ] || die "--effort requires a non-empty value"
@@ -513,10 +529,14 @@ retire_busy_incarnation() {
   fi
 }
 
+# Exit code for an --if-idle refusal: the agent is not provably idle.
+CONTROL_NOT_IDLE_EXIT=3
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
-# `already-stopped` or `stopped`.
+# `already-stopped` or `stopped`; with --dry-run, `would-stop` in place of
+# `stopped`.
 do_exit() {
-  local state cmd verdict cancel launch interrupt_result=not-needed
+  local state cmd verdict cancel launch interrupt_result=not-needed activity
   require_state_verified_backend exit
   launch=$(control_open_launch) || return 1
   state=$(agent_state)
@@ -530,8 +550,27 @@ do_exit() {
     missing) die "task $ID's recorded endpoint is gone, so there is no agent to stop; reconcile the task before any further control action" ;;
     *) die "task $ID's endpoint reads '$state' rather than a positively classified state; refusing to send a lifecycle command into an unattributed endpoint" ;;
   esac
+  # --if-idle acts only on a positive idle reading. Busy, unknown, and any
+  # other verdict all refuse before a single byte is sent.
+  if [ "$IF_IDLE" = 1 ]; then
+    activity=$(busy_verdict)
+    if [ "${activity%% *}" != idle ]; then
+      echo "refused: task $ID is not idle (activity: ${activity:-unknown}); --if-idle never interrupts or stops an agent that may be working" >&2
+      return "$CONTROL_NOT_IDLE_EXIT"
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+      printf 'would-stop'
+      return 0
+    fi
+  fi
   # A busy agent is interrupted first before the exit command is submitted.
-  case "$(busy_verdict)" in
+  # --if-idle already holds its idle reading and never interrupts.
+  if [ "$IF_IDLE" = 1 ]; then
+    activity=idle
+  else
+    activity=$(busy_verdict)
+  fi
+  case "$activity" in
     busy*)
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)
@@ -949,7 +988,9 @@ case "$VERB" in
     echo "interrupt-delivered $ID harness=$HARNESS backend=$BACKEND verified=$proof"
     ;;
   exit)
-    result=$(do_exit)
+    exit_rc=0
+    result=$(do_exit) || exit_rc=$?
+    [ "$exit_rc" -eq 0 ] || exit "$exit_rc"
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)

@@ -86,6 +86,12 @@
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
 #                          upstream receipt
+#   check: memory-queue    the waiting-on-memory queue needs firstmate: a queued
+#                          request is ready to start, the captain is owed the
+#                          one waiting-for-memory message or the stuck alert, a
+#                          queued start failed, or idle workers could be stopped
+#                          to free memory (bin/fm-memory-queue.sh owns the
+#                          durable records and their wording)
 #   check: secondmate wake-loop stalled: mate=<id> row=<seq> age=<seconds>s
 #                          the oldest valid row in an endpoint-recorded local
 #                          secondmate home's durable wake queue exceeded
@@ -1590,6 +1596,19 @@ while :; do
     triage_log "inactive-outcome reconciliation unavailable"
   fi
 
+  # Waiting-on-memory queue. bin/fm-memory-queue.sh owns the queue, its cadence,
+  # and the durable `check:` records it appends; with nothing queued this is one
+  # directory test and no output, so a quiet cycle never wakes firstmate.
+  memory_queue_out=
+  if memory_queue_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-memory-queue.sh" tick 2>/dev/null); then
+    if [ -n "$memory_queue_out" ]; then
+      wake "check: memory-queue"
+    fi
+  else
+    triage_log "memory-queue tick unavailable"
+  fi
+
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
   # Time-based via .last-check mtime so the cadence survives watcher restarts.
   # Evaluated BEFORE the signal scan: wake() exits the cycle, so a check placed
@@ -1727,12 +1746,11 @@ EOF
       # shellcheck disable=SC2086
       signal_collect_limit_reason $files >/dev/null 2>&1 || true
       signal_limit_reason=$FM_SIGNAL_LIMIT_REASON
+      # shellcheck disable=SC2086  # covers both elif branches; a directive is only valid before the whole if
       if [ "$signal_span_actionable" -eq 0 ] || [ -n "$signal_limit_reason" ]; then
         signal_actionable=1
-      # shellcheck disable=SC2086
       elif signal_crew_provably_working $files; then
         signal_actionable=0
-      # shellcheck disable=SC2086
       elif signal_turnend_panes_churned $files; then
         signal_actionable=0
       else
