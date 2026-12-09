@@ -775,7 +775,9 @@ clear_write_tracking() {  # <window-key>
 # absorbed as provably-working - repairs a missing/corrupt timer (self-heals a
 # watcher restart between recording the hash and recording the timer), or
 # escalates once STALE_ESCALATE_SECS have elapsed. Never re-reads the crew
-# state (the costly check already ran once, at classification time). Shared by
+# state to classify (the costly check already ran once, at classification time);
+# the repeat-alert snooze gate reads the crew state class once per escalation
+# that reaches it, since an answered alert must re-arm. Shared by
 # both places a hash can be absorbed this way: the plain non-terminal path,
 # and the stale_is_terminal-overridden path (a captain-relevant status-log
 # line that an active run/busy pane outranked).
