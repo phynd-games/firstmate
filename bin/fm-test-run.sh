@@ -284,7 +284,7 @@ family_for_basename() {
     fm-backend-zellij.test.sh|fm-backend-cmux.test.sh|\
     fm-teardown-endpoint-safety.test.sh|fm-backlog-handoff.test.sh|\
     fm-send-remote-delivery.test.sh|fm-spawn-pool-base-freshen.test.sh|\
-    fm-stow-cascade.test.sh|fm-tangle-guard.test.sh)
+    fm-stow-cascade.test.sh|fm-tangle-guard.test.sh|fm-alert-snooze.test.sh)
       printf '%s\n' legacy-adapter
       ;;
     fm-pr-check-security.test.sh|fm-pr-merge.test.sh|fm-review-diff.test.sh|\

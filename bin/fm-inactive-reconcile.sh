@@ -66,6 +66,8 @@ CREW_STATE_BIN="${FM_INACTIVE_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
 . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-alert-snooze-lib.sh
+. "$SCRIPT_DIR/fm-alert-snooze-lib.sh"
 
 FM_INACTIVE_RECONCILE_SECS=${FM_INACTIVE_RECONCILE_SECS:-900}
 case "$FM_INACTIVE_RECONCILE_SECS" in
@@ -215,11 +217,18 @@ queue_notice_once() { # <record> <key> <payload>
   return 0
 }
 
-queue_presentation() { # <record> <fingerprint> <payload>
-  local record=$1 fingerprint=$2 payload=$3 key
+queue_presentation() { # <record> <fingerprint> <payload> [<task> <state>]
+  local record=$1 fingerprint=$2 payload=$3 task=${4:-} state=${5:-} key
   key="inactive-outcome:$fingerprint"
   if queue_key_exists "$key"; then
     return 1
+  fi
+  # The same child reaching the same outcome again and again with nothing
+  # answering it is a repeat; bin/fm-alert-snooze-lib.sh owns the snooze rule.
+  # The payload keeps its child and state, so the identity does too.
+  if [ -n "$task" ] && [ -n "$state" ]; then
+    fm_snooze_gate "$task" inactive-outcome "inactive-outcome child=$task state=$state" "$payload" || return 1
+    payload=$FM_SNOOZE_REASON
   fi
   fm_wake_append check "$key" "$payload" || return 2
   printf 'actionable: %s\n' "$payload"
@@ -380,7 +389,7 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeou
   record_phase_set "$RECORD_PENDING" presentation || return 1
   payload="inactive terminal outcome awaiting captain presentation: child=$id state=$state"
   [ -z "$pr" ] || payload="$payload pr=$pr"
-  queue_presentation "$RECORD_PENDING" "$fingerprint" "$payload" || true
+  queue_presentation "$RECORD_PENDING" "$fingerprint" "$payload" "$id" "$state" || true
 }
 
 reconcile_direct_child() { # <id> <meta> <secondmate-id-or-empty> <timeout>

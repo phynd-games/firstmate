@@ -19,6 +19,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-alert-snooze-lib.sh
+. "$SCRIPT_DIR/fm-alert-snooze-lib.sh"
 
 DRAIN_TMP=
 DRAIN_VIEW_TMP=
@@ -349,6 +351,28 @@ EOF
   printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
 }
 
+# Print the SNOOZED section: every repeat alert the watcher has stopped raising
+# because nothing answered it, one line per worker alert, so a snooze is never
+# silent. bin/fm-alert-snooze-lib.sh owns the rule and the records; this only
+# presents them, on every drain including the empty-queue fast path, and prints
+# nothing when nothing is snoozed, which is the common case.
+print_snoozed_section() {
+  local rows task class since suppressed alert shown=0 when
+  rows=$(fm_snooze_list) || return 1
+  [ -n "$rows" ] || return 0
+  while IFS=$(printf '\t') read -r task class since suppressed alert; do
+    [ -n "$task" ] || continue
+    if [ "$shown" -eq 0 ]; then
+      printf 'SNOOZED (repeat alerts silenced until the worker writes a status line, firstmate steers it, its state changes, or its PR changes):\n' || return 1
+    fi
+    when=$(fm_snooze_when "$since")
+    printf '%s %s: %s - snoozed since %s, %s repeats suppressed\n' "$task" "$class" "$alert" "$when" "$suppressed" || return 1
+    shown=$((shown + 1))
+  done <<EOF
+$rows
+EOF
+}
+
 print_status_sections() {
   local snapshot=${1:-} fully_presented=${2:-} acknowledged
   if [ -z "$snapshot" ]; then snapshot=$(status_presentation_snapshot "$STATE") || return 1; fi
@@ -375,6 +399,7 @@ print_status_presentation() {  # [<deduped-raw-rows>]
     fi
   fi
   if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  print_snoozed_section || rc=1
   fm_lock_release "$lock"
   return "$rc"
 }

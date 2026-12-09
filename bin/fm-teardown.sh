@@ -241,6 +241,8 @@ fm_teardown_wake_lib
 # leases).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-alert-snooze-lib.sh
+. "$SCRIPT_DIR/fm-alert-snooze-lib.sh"
 # Role partition: forced teardown discards work, and the supervision branch
 # never discards anything - only an ordinary landed-work teardown is branch
 # territory (contract: bin/fm-lease-lib.sh).
@@ -3121,6 +3123,9 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.memory-reclaim" \
 # leftover unhandled steer here is moot rather than unlanded work. Handoff
 # obligations name records in that inbox and retire with the endpoint.
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.handoff"
+# The repeat-alert snooze records for this task (bin/fm-alert-snooze-lib.sh)
+# describe an endpoint that no longer exists.
+fm_snooze_clear_task "$ID"
 # The record is gone, so the backlog must not still show this task in flight
 # when teardown reports success. Still under this task's meta lock, so a steer
 # racing the same id stays serialized exactly as it was before.

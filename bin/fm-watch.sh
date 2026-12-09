@@ -146,6 +146,11 @@ mkdir -p "$STATE"
 # gate and the wake emission (inbox_steer_check below).
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# Repeat-alert snooze: bin/fm-alert-snooze-lib.sh owns the unanswered-repeat
+# count, the threshold, and the state; the call sites below only ask its gate
+# before queueing a repeat alert about one worker.
+# shellcheck source=bin/fm-alert-snooze-lib.sh
+. "$SCRIPT_DIR/fm-alert-snooze-lib.sh"
 
 WATCH_LOCK="$STATE/.watch.lock"
 WATCH_PATH="$SCRIPT_DIR/fm-watch.sh"
@@ -717,6 +722,16 @@ resurface_absorbed() {  # <window> <throttle-marker> <age> <reason>
   local win=$1 throttle=$2 age=$3 reason=$4
   [ "$age" -ge "$PAUSE_RESURFACE_SECS" ] || return 0
   [ "$(age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 0   # 999999 when no prior re-surface
+  # A repeat nothing has answered is snoozed past the threshold: the throttle
+  # still advances so the next gate evaluation is one window away, but nothing
+  # is queued or woken. bin/fm-alert-snooze-lib.sh owns the rule.
+  if fm_snooze_gate "$(window_to_task "$win" "$STATE")" stale "$(fm_snooze_identity "$reason")" "$reason"; then
+    reason=$FM_SNOOZE_REASON
+  else
+    date +%s > "$throttle"
+    triage_log "snoozed repeat alert (unanswered past FM_ALERT_SNOOZE_AFTER): $win"
+    return 0
+  fi
   fm_wake_append stale "$win" "$reason" || exit 1
   date +%s > "$throttle"
   wake "$reason"
@@ -791,10 +806,18 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
         if [ "$n" -ge "$FM_WEDGE_DEMAND_INSPECT_COUNT" ]; then
           reason="stale: $win (idle ${age}s, possible wedge, escalation $n, demand-deep-inspection: same pane has wedge-escalated $n times in a row - do not re-absorb on the run-step/pane state alone)"
         fi
-        fm_wake_append stale "$win" "$reason" || exit 1
+        # The wedge identity ignores the escalation count and the
+        # demand-deep-inspection wording, which grow on every repeat.
+        if fm_snooze_gate "$task" stale "stale: $win (idle, possible wedge)" "$reason"; then
+          reason=$FM_SNOOZE_REASON
+          fm_wake_append stale "$win" "$reason" || exit 1
+          rm -f "$since_file"
+          clear_write_tracking "$(window_key "$win")"
+          wake "$reason"
+        fi
         rm -f "$since_file"
         clear_write_tracking "$(window_key "$win")"
-        wake "$reason"
+        triage_log "snoozed repeat alert (unanswered past FM_ALERT_SNOOZE_AFTER): $win"
       fi
       ;;
   esac
@@ -980,15 +1003,21 @@ pause_state_class() {  # <window> <task>
   printf '%s' "$class"
 }
 
-surface_nonterminal_stale() {  # <window> <hash> [reason]
-  local win=$1 h=$2 key task last
+surface_nonterminal_stale() {  # <window> <hash> [reason] [identity]
+  local win=$1 h=$2 key task last snoozed=0
   local reason=${3:-"stale: $win"}
+  local identity=${4:-$(fm_snooze_identity "$reason")}
   key=$(window_key "$win")
-  fm_wake_append stale "$win" "$reason" || exit 1
+  task=$(window_to_task "$win" "$STATE")
+  if fm_snooze_gate "$task" stale "$identity" "$reason"; then
+    reason=$FM_SNOOZE_REASON
+    fm_wake_append stale "$win" "$reason" || exit 1
+  else
+    snoozed=1
+  fi
   printf '%s' "$h" > "$STATE/.stale-$key"
   rm -f "$STATE/.stale-since-$key"
   clear_write_tracking "$key"
-  task=$(window_to_task "$win" "$STATE")
   last=$(last_status_line "$STATE/$task.status")
   if status_is_paused_or_captain_held "$last"; then
     : > "$STATE/.paused-$key"
@@ -996,6 +1025,16 @@ surface_nonterminal_stale() {  # <window> <hash> [reason]
     date +%s > "$STATE/.paused-resurfaced-$key"
   else
     rm -f "$STATE/.paused-$key" "$STATE/.paused-rechecked-$key" "$STATE/.paused-resurfaced-$key"
+  fi
+  if [ "$snoozed" -eq 1 ]; then
+    # Nothing was queued or printed, so the delivery-only hook still owes its
+    # bookkeeping (the validation-limit marker) and the cycle simply continues.
+    triage_log "snoozed repeat alert (unanswered past FM_ALERT_SNOOZE_AFTER): $win"
+    if [ -n "$FM_WAKE_POST_OUTPUT_ACTION" ]; then
+      "$FM_WAKE_POST_OUTPUT_ACTION" 0 || true
+      FM_WAKE_POST_OUTPUT_ACTION=
+    fi
+    return 0
   fi
   wake "$reason"
 }
@@ -1021,7 +1060,8 @@ surface_validation_limit() {  # <window> <hash> <task>
   FM_VALIDATION_LIMIT_MARKER="$STATE/.stale-limit-$key"
   FM_WAKE_POST_OUTPUT_ACTION=validation_limit_after_output
   surface_nonterminal_stale "$win" "$h" \
-    "stale: $win (validation loop limit: $reason - automatic continuation stopped deterministically; branch and run custody preserved; inspect and recover in the same copy via stuck-crewmate-recovery, never a duplicate worker or a skipped check)" || return 1
+    "stale: $win (validation loop limit: $reason - automatic continuation stopped deterministically; branch and run custody preserved; inspect and recover in the same copy via stuck-crewmate-recovery, never a duplicate worker or a skipped check)" \
+    "stale: $win (validation loop limit)" || return 1
 }
 
 validation_loop_stopped() {
