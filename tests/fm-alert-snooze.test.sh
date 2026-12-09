@@ -258,6 +258,29 @@ test_two_snoozes_on_one_worker_share_one_reminder_and_one_row() {
   pass "two snoozes on one worker share one daily reminder and one SNOOZED row"
 }
 
+# gate_known <state> <class-word>: the gate given the crew class, with a reader
+# that records every spawn so the test can prove none happened.
+gate_known() {
+  local state=$1 cls=$2 spy
+  spy="$(dirname "$state")/bin/spy-crew-state.sh"
+  printf '#!/usr/bin/env bash\n: >> "%s/spawned"\nprintf "state: working\\n"\n' "$(dirname "$state")" > "$spy"
+  chmod +x "$spy"
+  # shellcheck disable=SC2016 # the inner bash expands its own arguments.
+  STATE="$state" FM_CREW_STATE_BIN="$spy" \
+    bash -c '. "$1"; if fm_snooze_gate "$2" stale "$3" "$4" "$5"; then rc=0; else rc=1; fi; printf "%s|%s\n" "$rc" "$FM_SNOOZE_REASON"' _ "$LIB" w1 "$ID" "$ALERT" "$cls"
+}
+
+test_a_known_crew_class_is_used_without_reading_it_again() {
+  local state i r
+  state=$(new_home known-class)
+  for i in 1 2 3 4 5 6; do r=$(gate_known "$state" "done"); done
+  [ "$(rc_of "$r")" = 1 ] || fail "a caller-supplied crew class did not snooze the 6th repeat: $r"
+  [ ! -e "$(dirname "$state")/spawned" ] || fail "the gate read the crew state although the caller supplied it"
+  r=$(gate_known "$state" failed)
+  [ "$(rc_of "$r")" = 0 ] && [ "$(text_of "$r")" = "$ALERT" ] || fail "a changed caller-supplied crew class did not re-arm: $r"
+  pass "a caller-supplied crew class drives the gate without a second crew-state read"
+}
+
 test_drain_acknowledgement_is_not_an_answer() {
   local state err seq gen r
   state=$(new_home drain-ack); feed "$state" 5
@@ -466,6 +489,7 @@ test_other_alerts_and_workers_are_never_snoozed
 test_counter_survives_a_watcher_restart
 test_daily_reminder_fires_at_most_once_per_day
 test_two_snoozes_on_one_worker_share_one_reminder_and_one_row
+test_a_known_crew_class_is_used_without_reading_it_again
 test_drain_acknowledgement_is_not_an_answer
 test_teardown_forgets_a_workers_snoozes
 test_watcher_goes_quiet_after_five_and_a_steer_rearms

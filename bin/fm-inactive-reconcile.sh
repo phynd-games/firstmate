@@ -227,7 +227,7 @@ queue_presentation() { # <record> <fingerprint> <payload> [<task> <state>]
   # answering it is a repeat; bin/fm-alert-snooze-lib.sh owns the snooze rule.
   # The payload keeps its child and state, so the identity does too.
   if [ -n "$task" ] && [ -n "$state" ]; then
-    fm_snooze_gate "$task" inactive-outcome "inactive-outcome child=$task state=$state" "$payload" || return 1
+    fm_snooze_gate "$task" inactive-outcome "inactive-outcome child=$task state=$state" "$payload" "$state" || return 1
     payload=$FM_SNOOZE_REASON
   fi
   fm_wake_append check "$key" "$payload" || return 2

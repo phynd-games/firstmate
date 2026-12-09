@@ -17,7 +17,9 @@
 # A wake-queue drain acknowledgement changes none of these and is never an answer.
 #
 # Contract:
-#   fm_snooze_gate <task> <class> <identity> <reason>
+#   fm_snooze_gate <task> <class> <identity> <reason> [<crew-state-class>]
+#     <crew-state-class> is the worker's bin/fm-crew-state.sh `state:` word when
+#     the caller already holds it; otherwise the gate reads it.
 #     return 0  deliver; the text to deliver is in FM_SNOOZE_REASON (the reason
 #               itself, the reason plus the last-alert marker on the threshold
 #               occurrence, or the digest-style reminder for an alert that is
@@ -146,8 +148,8 @@ fm_snooze_task_reminded() {  # <task>
 }
 
 # shellcheck disable=SC2034 # FM_SNOOZE_REASON is read by the sourcing caller.
-fm_snooze_gate() {  # <task> <class> <identity> <reason>
-  local task=$1 class=$2 identity=$3 reason=$4
+fm_snooze_gate() {  # <task> <class> <identity> <reason> [<crew-state-class>]
+  local task=$1 class=$2 identity=$3 reason=$4 known_cls=${5:-}
   local threshold now path cfp cls alert count first snoozed reminded suppressed since
   FM_SNOOZE_REASON=$reason
   threshold=$(fm_snooze_threshold)
@@ -155,7 +157,7 @@ fm_snooze_gate() {  # <task> <class> <identity> <reason>
   [ -n "$task" ] || return 0
   now=$(date +%s)
   cfp=$(fm_snooze_cheap_fp "$task")
-  cls=$(fm_snooze_crew_class "$task")
+  cls=${known_cls:-$(fm_snooze_crew_class "$task")}
   fm_snooze_purge_answered "$task" "$cfp" "$cls"
   path=$(fm_snooze_record_path "$task" "$class" "$identity")
   alert=$(printf '%s' "$reason" | LC_ALL=C tr '\t\r\n' '   ' | cut -c 1-300)
