@@ -814,10 +814,11 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
           rm -f "$since_file"
           clear_write_tracking "$(window_key "$win")"
           wake "$reason"
+        else
+          rm -f "$since_file"
+          clear_write_tracking "$(window_key "$win")"
+          triage_log "snoozed repeat alert (unanswered past FM_ALERT_SNOOZE_AFTER): $win"
         fi
-        rm -f "$since_file"
-        clear_write_tracking "$(window_key "$win")"
-        triage_log "snoozed repeat alert (unanswered past FM_ALERT_SNOOZE_AFTER): $win"
       fi
       ;;
   esac
