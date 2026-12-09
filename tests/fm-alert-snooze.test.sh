@@ -281,6 +281,16 @@ test_a_known_crew_class_is_used_without_reading_it_again() {
   pass "a caller-supplied crew class drives the gate without a second crew-state read"
 }
 
+test_disabling_snoozes_hides_old_snoozed_rows() {
+  local state out
+  state=$(new_home disabled-after-snooze); feed "$state" 6
+  out=$(FM_STATE_OVERRIDE="$state" "$DRAIN" 2>/dev/null)
+  printf '%s\n' "$out" | grep -F 'SNOOZED' >/dev/null || fail "a live snooze was not listed before disabling: $out"
+  out=$(FM_ALERT_SNOOZE_AFTER=0 FM_STATE_OVERRIDE="$state" "$DRAIN" 2>/dev/null)
+  printf '%s\n' "$out" | grep -F 'SNOOZED' >/dev/null && fail "the drain listed a snooze while snoozing is disabled: $out"
+  pass "with snoozing disabled the drain lists no SNOOZED rows"
+}
+
 test_drain_acknowledgement_is_not_an_answer() {
   local state err seq gen r
   state=$(new_home drain-ack); feed "$state" 5
@@ -490,6 +500,7 @@ test_counter_survives_a_watcher_restart
 test_daily_reminder_fires_at_most_once_per_day
 test_two_snoozes_on_one_worker_share_one_reminder_and_one_row
 test_a_known_crew_class_is_used_without_reading_it_again
+test_disabling_snoozes_hides_old_snoozed_rows
 test_drain_acknowledgement_is_not_an_answer
 test_teardown_forgets_a_workers_snoozes
 test_watcher_goes_quiet_after_five_and_a_steer_rearms

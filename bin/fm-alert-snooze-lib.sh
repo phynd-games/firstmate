@@ -204,6 +204,7 @@ fm_snooze_gate() {  # <task> <class> <identity> <reason> [<crew-state-class>]
 # alone is applied there too, because reading it needs the crew-state reader.
 fm_snooze_list() {
   local f task class snoozed suppressed alert
+  [ "$(fm_snooze_threshold)" -gt 0 ] || return 0
   for f in "$(fm_snooze_dir)"/*; do
     [ -f "$f" ] || continue
     case "$f" in *.tmp.*) continue ;; esac
