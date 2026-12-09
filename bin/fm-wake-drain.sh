@@ -352,25 +352,28 @@ EOF
 }
 
 # Print the SNOOZED section: every repeat alert the watcher has stopped raising
-# because nothing answered it, one line per worker alert, so a snooze is never
-# silent. bin/fm-alert-snooze-lib.sh owns the rule and the records; this only
-# presents them, on every drain including the empty-queue fast path, and prints
-# nothing when nothing is snoozed, which is the common case.
+# because nothing answered it, one line per worker listing each of its snoozed
+# alerts, so a snooze is never silent. bin/fm-alert-snooze-lib.sh owns the rule
+# and the records; this only presents them, on every drain including the
+# empty-queue fast path, and prints nothing when nothing is snoozed, which is
+# the common case.
 print_snoozed_section() {
-  local rows task class since suppressed alert shown=0 when
+  local rows task class since suppressed alert entries=''
   rows=$(fm_snooze_list) || return 1
   [ -n "$rows" ] || return 0
   while IFS=$(printf '\t') read -r task class since suppressed alert; do
     [ -n "$task" ] || continue
-    if [ "$shown" -eq 0 ]; then
-      printf 'SNOOZED (repeat alerts silenced until the worker writes a status line, firstmate steers it, its state changes, or its PR changes):\n' || return 1
-    fi
-    when=$(fm_snooze_when "$since")
-    printf '%s %s: %s - snoozed since %s, %s repeats suppressed\n' "$task" "$class" "$alert" "$when" "$suppressed" || return 1
-    shown=$((shown + 1))
+    entries="$entries$(printf '%s\t%s: %s - snoozed since %s, %s repeats suppressed' "$task" "$class" "$alert" "$(fm_snooze_when "$since")" "$suppressed")
+"
   done <<EOF
 $rows
 EOF
+  [ -n "$entries" ] || return 0
+  printf 'SNOOZED (repeat alerts silenced until the worker writes a status line, firstmate steers it, its state changes, or its PR changes):\n' || return 1
+  printf '%s' "$entries" | awk -F '\t' '
+    !($1 in row) { order[++n] = $1; row[$1] = $1 " " $2; next }
+    { row[$1] = row[$1] "; " $2 }
+    END { for (i = 1; i <= n; i++) print row[order[i]] }' || return 1
 }
 
 print_status_sections() {

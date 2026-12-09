@@ -7,8 +7,9 @@
 #      delivered once with a last-alert marker, the 6th and later are silent,
 #      each of a new status line / a steer / a crew state change / a PR change
 #      re-arms it, a drain acknowledgement does not, a different alert and the
-#      first occurrence are never snoozed, and the daily reminder fires at most
-#      once per day.
+#      first occurrence are never snoozed, a threshold of 1 acts as 2, and the
+#      daily reminder fires at most once per day per worker, which also gets one
+#      SNOOZED row however many of its alerts are snoozed.
 #   2. the real bin/fm-watch.sh, bin/fm-wake-drain.sh and bin/fm-session-start.sh:
 #      a captain-held re-surface goes quiet after the threshold, a steer re-arms
 #      it, the SNOOZED section appears in the drain and the digest, and a repeated
@@ -31,6 +32,7 @@ TMP_ROOT=$(fm_test_tmproot fm-alert-snooze-tests)
 new_home() {  # <name> -> prints the isolated state dir
   local dir=$TMP_ROOT/$1
   mkdir -p "$dir/state" "$dir/bin"
+  # shellcheck disable=SC2016 # the fake crew-state script expands its own command substitution.
   printf '#!/usr/bin/env bash\nprintf "state: %%s · source: fake\\n" "$(cat "%s/crewclass" 2>/dev/null || echo working)"\n' "$dir" > "$dir/bin/fm-crew-state.sh"
   chmod +x "$dir/bin/fm-crew-state.sh"
   : > "$dir/state/w1.status"
@@ -43,6 +45,7 @@ new_home() {  # <name> -> prints the isolated state dir
 gate() {
   local state=$1 task=$2 identity=$3 reason=$4
   shift 4
+  # shellcheck disable=SC2016 # the inner bash expands its own arguments.
   env "$@" STATE="$state" FM_CREW_STATE_BIN="$(dirname "$state")/bin/fm-crew-state.sh" \
     bash -c '. "$1"; if fm_snooze_gate "$2" stale "$3" "$4"; then rc=0; else rc=1; fi; printf "%s|%s\n" "$rc" "$FM_SNOOZE_REASON"' _ "$LIB" "$task" "$identity" "$reason"
 }
@@ -106,6 +109,18 @@ test_threshold_is_configurable() {
   feed "$state" 9 FM_ALERT_SNOOZE_AFTER=0
   [ "$(rc_of "$R9")" = 0 ] && [ "$(text_of "$R9")" = "$ALERT" ] || fail "threshold 0 must disable snoozing: $R9"
   pass "the threshold is configurable and 0 disables snoozing"
+}
+
+test_threshold_of_one_is_raised_to_two() {
+  local state a b c
+  state=$(new_home threshold-one)
+  a=$(gate "$state" w1 "$ID" "$ALERT" FM_ALERT_SNOOZE_AFTER=1)
+  b=$(gate "$state" w1 "$ID" "$ALERT" FM_ALERT_SNOOZE_AFTER=1)
+  c=$(gate "$state" w1 "$ID" "$ALERT" FM_ALERT_SNOOZE_AFTER=1)
+  [ "$(rc_of "$a")" = 0 ] && [ "$(text_of "$a")" = "$ALERT" ] || fail "threshold 1 marked or silenced the first occurrence: $a"
+  case "$(text_of "$b")" in *"[last alert:"*) ;; *) fail "threshold 1 did not act as 2 on the 2nd occurrence: $b" ;; esac
+  [ "$(rc_of "$c")" = 1 ] || fail "threshold 1 did not silence the 3rd occurrence: $c"
+  pass "a threshold of 1 is raised to 2"
 }
 
 # Each answer, applied after the alert is already snoozed, must re-arm it: the
@@ -208,6 +223,39 @@ test_daily_reminder_fires_at_most_once_per_day() {
   r=$(gate "$state" w1 "$ID" "$ALERT")
   [ "$(rc_of "$r")" = 1 ] || fail "a second reminder fired inside one day: $r"
   pass "the daily reminder fires at most once per day per snoozed alert"
+}
+
+OTHER_ALERT='stale: t:w1 (idle, possible wedge)'
+
+backdate_reminders() {  # <state> <task>
+  local rec
+  for rec in "$1/.alert-snooze/$2".*; do
+    sed -i.bak "s/^reminded=.*/reminded=$(( $(date +%s) - 90000 ))/" "$rec"
+    rm -f "$rec.bak"
+  done
+}
+
+test_two_snoozes_on_one_worker_share_one_reminder_and_one_row() {
+  local state i r a b out rows
+  state=$(new_home two-snoozes); feed "$state" 6
+  for i in 1 2 3 4 5 6; do r=$(gate "$state" w1 "$OTHER_ALERT" "$OTHER_ALERT"); done
+  [ "$(rc_of "$r")" = 1 ] || fail "the second alert did not snooze: $r"
+  : > "$state/w2.status"
+  for i in 1 2 3 4 5 6; do r=$(gate "$state" w2 "$ID" "$ALERT"); done
+  backdate_reminders "$state" w1
+  a=$(gate "$state" w1 "$ID" "$ALERT")
+  b=$(gate "$state" w1 "$OTHER_ALERT" "$OTHER_ALERT")
+  [ "$(rc_of "$a")" = 0 ] || fail "no reminder for a worker snoozed a day: $a"
+  [ "$(rc_of "$b")" = 1 ] || fail "a worker with two snoozed alerts got two reminders in one day: $b"
+  a=$(gate "$state" w1 "$ID" "$ALERT")
+  [ "$(rc_of "$a")" = 1 ] || fail "a second reminder fired for the worker inside one day: $a"
+  out=$(FM_STATE_OVERRIDE="$state" "$DRAIN" 2>/dev/null)
+  rows=$(printf '%s\n' "$out" | sed -n '/^SNOOZED/,$p' | sed 1d)
+  [ "$(printf '%s\n' "$rows" | grep -c '^w1 ')" -eq 1 ] || fail "a worker with two snoozes must have one SNOOZED row: $out"
+  printf '%s\n' "$rows" | grep '^w1 ' | grep -F 'awaiting external' | grep -F 'possible wedge' | grep -F 'snoozed since' >/dev/null \
+    || fail "the worker's SNOOZED row does not list both alerts with since-when: $out"
+  [ "$(printf '%s\n' "$rows" | grep -c '^w2 ')" -eq 1 ] || fail "another worker's snooze is not its own SNOOZED row: $out"
+  pass "two snoozes on one worker share one daily reminder and one SNOOZED row"
 }
 
 test_drain_acknowledgement_is_not_an_answer() {
@@ -410,12 +458,14 @@ test_teardown_forgets_a_workers_snoozes() {
 test_threshold_delivers_five_then_silences
 test_age_counters_do_not_split_an_identity
 test_threshold_is_configurable
+test_threshold_of_one_is_raised_to_two
 test_each_answer_rearms
 test_a_steer_already_handled_still_counts_as_the_one_answer
 test_unanswered_alert_stays_snoozed_across_noise
 test_other_alerts_and_workers_are_never_snoozed
 test_counter_survives_a_watcher_restart
 test_daily_reminder_fires_at_most_once_per_day
+test_two_snoozes_on_one_worker_share_one_reminder_and_one_row
 test_drain_acknowledgement_is_not_an_answer
 test_teardown_forgets_a_workers_snoozes
 test_watcher_goes_quiet_after_five_and_a_steer_rearms

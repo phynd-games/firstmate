@@ -20,8 +20,9 @@
 #   fm_snooze_gate <task> <class> <identity> <reason>
 #     return 0  deliver; the text to deliver is in FM_SNOOZE_REASON (the reason
 #               itself, the reason plus the last-alert marker on the threshold
-#               occurrence, or the once-a-day digest-style reminder for an
-#               alert that is already snoozed)
+#               occurrence, or the digest-style reminder for an alert that is
+#               already snoozed, at most one per worker per day however many of
+#               its alerts are snoozed)
 #     return 1  snoozed: queue nothing, wake nothing
 #   The first occurrence of an identity always delivers. A threshold below 1, an
 #   empty task, or an unreadable record directory delivers (fail open: an alert
@@ -39,10 +40,9 @@
 # small key=value record per (worker, identity), written by atomic rename so it
 # survives a watcher restart. bin/fm-teardown.sh removes a task's records.
 # Settings (docs/configuration.md "Watcher settings"):
-#   FM_ALERT_SNOOZE_AFTER=5            occurrences delivered before the rest are
-#                                      snoozed; 0 disables snoozing; 1 acts as 2
-#   FM_ALERT_SNOOZE_REMIND_SECS=86400  minimum seconds between reminders for one
-#                                      snoozed alert
+#   FM_ALERT_SNOOZE_AFTER=5  occurrences delivered before the rest are snoozed;
+#                            0 disables snoozing; 1 is raised to 2, so the first
+#                            occurrence is never the last alert
 # shellcheck shell=bash
 
 FM_ALERT_SNOOZE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,12 +54,6 @@ fm_snooze_threshold() {
   local n=${FM_ALERT_SNOOZE_AFTER:-5}
   case "$n" in ''|*[!0-9]*) n=5 ;; esac
   [ "$n" -eq 0 ] || [ "$n" -ge 2 ] || n=2
-  printf '%s' "$n"
-}
-
-fm_snooze_remind_secs() {
-  local n=${FM_ALERT_SNOOZE_REMIND_SECS:-86400}
-  case "$n" in ''|*[!0-9]*) n=86400 ;; esac
   printf '%s' "$n"
 }
 
@@ -116,7 +110,8 @@ fm_snooze_write() {  # <path> <task> <class> <identity> <alert> <cfp> <cls> <cou
       "$2" "$3" "$4" "$5" "$6" "$7"
     printf 'count=%s\nfirst=%s\nsnoozed=%s\nreminded=%s\nsuppressed=%s\n' \
       "$8" "$9" "${10}" "${11}" "${12}"
-  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$path" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+  mv -f "$tmp" "$path" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
 }
 
 # Drop every record for <task> that no longer matches the worker's current
@@ -134,6 +129,23 @@ fm_snooze_purge_answered() {  # <task> <cfp> <cls>
   done
 }
 
+# The latest reminder (or last-alert delivery) across every live snooze of
+# <task>: the daily reminder is throttled per worker, not per alert.
+fm_snooze_task_reminded() {  # <task>
+  local task=$1 part f r latest=0
+  part=$(fm_snooze_task_part "$task")
+  for f in "$(fm_snooze_dir)/$part".*; do
+    [ -f "$f" ] || continue
+    case "$f" in *.tmp.*) continue ;; esac
+    [ "$(fm_snooze_field "$f" task)" = "$task" ] || continue
+    r=$(fm_snooze_field "$f" reminded)
+    case "$r" in ''|*[!0-9]*) continue ;; esac
+    [ "$r" -le "$latest" ] || latest=$r
+  done
+  printf '%s' "$latest"
+}
+
+# shellcheck disable=SC2034 # FM_SNOOZE_REASON is read by the sourcing caller.
 fm_snooze_gate() {  # <task> <class> <identity> <reason>
   local task=$1 class=$2 identity=$3 reason=$4
   local threshold now path cfp cls alert count first snoozed reminded suppressed since
@@ -164,7 +176,7 @@ fm_snooze_gate() {  # <task> <class> <identity> <reason>
   if [ -n "$snoozed" ]; then
     suppressed=$((suppressed + 1))
     case "$reminded" in ''|*[!0-9]*) reminded=$snoozed ;; esac
-    if [ $((now - reminded)) -ge "$(fm_snooze_remind_secs)" ]; then
+    if [ $((now - $(fm_snooze_task_reminded "$task"))) -ge 86400 ]; then
       since=$(fm_snooze_when "$snoozed")
       FM_SNOOZE_REASON="${reason%% (*} (snoozed alert reminder: the same alert has repeated $((count + suppressed)) times unanswered, snoozed since $since with $suppressed repeats suppressed; it stays snoozed until the worker writes a status line, firstmate steers it, its state changes, or its PR changes)"
       fm_snooze_write "$path" "$task" "$class" "$identity" "$alert" "$cfp" "$cls" "$count" "$first" "$snoozed" "$now" "$suppressed" || true
