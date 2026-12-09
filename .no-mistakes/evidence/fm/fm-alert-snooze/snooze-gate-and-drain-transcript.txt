@@ -1,0 +1,13 @@
+repeat 1 -> DELIVER: stale: t:w1 (captain-held 3600s, awaiting the captain)
+repeat 2 -> DELIVER: stale: t:w1 (captain-held 3600s, awaiting the captain)
+repeat 3 -> DELIVER: stale: t:w1 (captain-held 3600s, awaiting the captain)
+repeat 4 -> DELIVER: stale: t:w1 (captain-held 3600s, awaiting the captain)
+repeat 5 -> DELIVER: stale: t:w1 (captain-held 3600s, awaiting the captain) [last alert: 5 unanswered repeats, further repeats snoozed until something changes]
+repeat 6 -> SNOOZED (silent)
+repeat 7 -> SNOOZED (silent)
+--- bin/fm-wake-drain.sh output:
+SNOOZED (repeat alerts silenced until the worker writes a status line, firstmate steers it, its state changes, or its PR changes):
+w1 stale: stale: t:w1 (captain-held 3600s, awaiting the captain) - snoozed since 2026-12-09 05:03Z, 2 repeats suppressed
+--- worker appends a status line, then the alert repeats:
+repeat 8 -> DELIVER: stale: t:w1 (captain-held 3600s, awaiting the captain)
+--- SNOOZED lines in drain after the answer: 0

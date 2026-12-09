@@ -1,0 +1,17 @@
+ok - the 5th unanswered repeat is delivered once with the last-alert marker and the 6th and later are silent
+ok - age counters in the reason do not split an alert identity
+ok - the threshold is configurable and 0 disables snoozing
+ok - a threshold of 1 is raised to 2
+ok - a new status line, a steer, a crew state change, and a PR head or state change each re-arm a snoozed alert
+ok - a steer already moved to handled/ is still a steer
+ok - unrelated churn does not end a snooze
+ok - a first occurrence, a different alert, another worker, and a worker-less alert are never snoozed
+ok - the unanswered count and the snooze survive watcher restarts
+ok - the daily reminder fires at most once per day per snoozed alert
+ok - two snoozes on one worker share one daily reminder and one SNOOZED row
+ok - a caller-supplied crew class drives the gate without a second crew-state read
+ok - with snoozing disabled the drain lists no SNOOZED rows
+ok - a wake-queue drain acknowledgement is bookkeeping, not an answer
+ok - clearing a worker removes its snooze records
+not ok - the first four re-surfaces must each wake (delivered=0)
+exit=
