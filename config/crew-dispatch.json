@@ -7,41 +7,32 @@
         "model": "sonnet",
         "effort": "high"
       },
-      "why": "The captain's primary general coding worker is Claude Sonnet. Use the Luna backup only when Sonnet is concretely unavailable, not as an equal quota-ranked alternative."
+      "why": "The captain's primary general coding worker is Claude Sonnet. Use the Opus 5.5 backup only when Sonnet is concretely unavailable, not as an equal quota-ranked alternative."
     },
     {
       "when": "General coding or otherwise default-routed work when Claude Sonnet is concretely unavailable and no more specific task rule applies.",
       "use": {
-        "harness": "pi",
-        "model": "openai-codex/gpt-5.6-luna",
-        "effort": "xhigh"
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high"
       },
-      "why": "The captain's backup for the general coding worker and default route is Luna at xhigh effort."
+      "why": "The captain's backup for the general coding worker and default route is Claude Opus 5.5. Codex is not used (captain, 2026-12-10)."
     },
     {
       "when": "The task produces a critical design or architecture plan and the work is on the most critical path or is materially ambiguous.",
-      "use":[
-          {
-            "harness": "pi",
-            "model": "openai-codex/gpt-6-astra",
-            "effort": "high"
-          },
-          {
-            "harness": "claude",
-            "model": "fable",
-            "effort": "high"
-          }
+      "use": [
+        {
+          "harness": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        {
+          "harness": "claude",
+          "model": "claude-opus-5-5",
+          "effort": "high"
+        }
       ],
-      "why": "This rule supplies Astra and Fable at high effort as candidates for quota-informed selection for the most critical-path or materially ambiguous design and architecture work; it does not impose fallback-only ordering."
-    },
-    {
-      "when": "The task produces a critical design or architecture plan, unless the more specific most-critical-path or materially-ambiguous rule applies.",
-      "use": {
-        "harness": "pi",
-        "model": "openai-codex/gpt-6-astra",
-        "effort": "high"
-      },
-      "why": "The captain's default for critical design and architecture plans is Astra or Fable at high effort."
+      "why": "Fable and Opus 5.5 at high effort are the candidates for the most critical-path or materially ambiguous design and architecture work. Codex is not used (captain, 2026-12-10)."
     },
     {
       "when": "The task produces a critical design or architecture plan, unless the more specific most-critical-path or materially-ambiguous rule applies.",
@@ -55,11 +46,11 @@
     {
       "when": "Reviewing open pull requests, auditing existing changes, or checking PRs for defects without implementing fixes.",
       "use": {
-        "harness": "pi",
-        "model": "openai-codex/gpt-5.6-luna",
-        "effort": "xhigh"
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high"
       },
-      "why": "Use a dedicated Luna worker at xhigh for bounded PR review and audit work so the captain session can remain responsive."
+      "why": "Use a dedicated Claude Opus 5.5 worker for bounded PR review and audit work so the captain session can remain responsive. Codex is not used (captain, 2026-12-10)."
     },
     {
       "when": "New feature design or architecture work, including selecting an approach before implementation.",
@@ -71,30 +62,20 @@
       "why": "Use Claude Code with Fable for design and architecture decisions."
     },
     {
-      "when": "Ambiguous, high-risk, or difficult implementation work, or implementation that Luna could not complete.",
+      "when": "Ambiguous, high-risk, or difficult implementation work, or implementation that Sonnet could not complete.",
       "use": [
         {
-            "harness": "claude",
-            "model": "fable",
-            "effort": "high"
-        },
-        {
-            "harness": "pi",
-            "model": "openai-codex/gpt-6-astra",
-            "effort": "high"
+          "harness": "claude",
+          "model": "fable",
+          "effort": "high"
         },
         {
           "harness": "claude",
-          "model": "opus-5",
-          "effort": "high"
-        },
-        {
-          "harness": "pi",
-          "model": "openai-codex/gpt-5.6-sol",
+          "model": "claude-opus-5-5",
           "effort": "high"
         }
       ],
-      "why": "This rule supplies Fable, Astra, Opus 5, and Sol at high effort as candidates for quota-informed selection for ambiguous, high-risk, or difficult implementation work."
+      "why": "Fable and Opus 5.5 at high effort are the candidates for ambiguous, high-risk, or difficult implementation work. Codex is not used (captain, 2026-12-10)."
     }
   ],
   "default": {
